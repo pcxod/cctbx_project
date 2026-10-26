@@ -6,6 +6,7 @@
 #include <boost/python/return_by_value.hpp>
 #include <boost/python/return_internal_reference.hpp>
 #include <boost/python/pure_virtual.hpp>
+#include <boost/python/register_ptr_to_python.hpp>
 
 #include <scitbx/array_family/boost_python/shared_wrapper.h>
 #include <scitbx/boost_python/std_pair.h>
@@ -134,6 +135,7 @@ namespace boost_python {
         .add_property("top_up_d", &wt::getTopUpD)
         .add_property("top_up_max_sg", &wt::getTopUpMaxSg)
         .add_property("use_sys_abs", &wt::useSysAbs)
+        .add_property("absorption", &wt::getAbsorption)
         ;
     }
 
@@ -227,6 +229,8 @@ namespace boost_python {
         .def("build", pure_virtual(&wt::build), reo)
         .def("matrix", &wt::get_matrix, rbv)
         ;
+      // what dyn_calculator_factory.make returns
+      register_ptr_to_python<boost::shared_ptr<wt> >();
     }
 
     static void wrap_factory() {
@@ -242,7 +246,7 @@ namespace boost_python {
 
       class_<wt, boost::shared_ptr<wt>,
         boost::noncopyable>("dyn_calculator_factory", no_init)
-        .def(init<int>((arg("type"))))
+        .def(init<int, optional<int> >((arg("type"), arg("absorption") = 0)))
         .def("make", (make_t1) &wt::make,
           (arg("indices"), arg("mat_Ug"), arg("K"), arg("RMf"), arg("N"),
             arg("thickness")))
@@ -268,9 +272,14 @@ namespace boost_python {
               arg("beam_groups"), arg("thickness"),
               arg("params"))))
         .def("build", &wt::build, (arg("rebuild") = false))
+        .def("set_absorption", &wt::set_absorption,
+          (arg("Fs_abs"), arg("F000_abs")))
         .add_property("beam_groups", make_getter(&wt::beam_groups, rbv))
         .add_property("mi_lookup", make_getter(&wt::mi_lookup, rir))
+        .add_property("indices", make_getter(&wt::indices, rbv))
         .add_property("Fcs_kin", make_getter(&wt::Fcs_kin, rbv))
+        .add_property("Fcs_abs", make_getter(&wt::Fcs_abs, rbv))
+        .add_property("U0_abs", make_getter(&wt::U0_abs, rbv))
         ;
     }
 
@@ -443,6 +452,53 @@ namespace boost_python {
     return bp::make_tuple(ev, v);
   }
 
+  /// a_dyn_calculator::reset, for the test: flex converts to a const_ref only
+  template <typename FloatType>
+  void reset_for_test(a_dyn_calculator<FloatType>& dc,
+    af::const_ref<std::complex<FloatType>, af::c_grid<2> > const& m,
+    scitbx::mat3<FloatType> const& RMf)
+  {
+    af::versa<std::complex<FloatType>, af::c_grid<2> > a(m.accessor());
+    std::copy(m.begin(), m.end(), a.begin());
+    dc.reset(a, RMf);
+  }
+
+  /** @brief calc_amps_ext and calc_amps_ext_1, for the test.
+
+  Both return dI/dp through a mat_t& that Python cannot hand over, so these
+  take the D matrices as a list of 2D flex.complex_double and return
+  (amplitudes, dI/dp) -- one row per output beam, one column per D, the last
+  column dI/dt when asked for. With idx > 0 it is calc_amps_ext_1 for beam idx,
+  otherwise calc_amps_ext for beams 1..num.
+  */
+  template <typename FloatType>
+  bp::tuple calc_amps_ext_for_test(a_dyn_calculator<FloatType>& dc,
+    bp::list const& Ds, bool grad_thickness, std::size_t num, std::size_t idx)
+  {
+    typedef std::complex<FloatType> complex_t;
+    af::shared<af::versa<complex_t, af::mat_grid> > Ds_kin;
+    for (long i = 0; i < bp::len(Ds); i++) {
+      af::const_ref<complex_t, af::c_grid<2> > d =
+        bp::extract<af::const_ref<complex_t, af::c_grid<2> > >(Ds[i]);
+      af::versa<complex_t, af::mat_grid> m(
+        af::mat_grid(d.accessor()[0], d.accessor()[1]));
+      std::copy(d.begin(), d.end(), m.begin());
+      Ds_kin.push_back(m);
+    }
+    af::versa<FloatType, af::mat_grid> D_dyn;
+    af::shared<complex_t> amps;
+    if (idx > 0) {
+      amps.push_back(dc.calc_amps_ext_1(Ds_kin, grad_thickness, D_dyn, idx));
+    }
+    else {
+      amps = dc.calc_amps_ext(Ds_kin, grad_thickness, D_dyn, num);
+    }
+    af::versa<FloatType, af::c_grid<2> > rv(af::c_grid<2>(
+      D_dyn.accessor().n_rows(), D_dyn.accessor().n_columns()));
+    std::copy(D_dyn.begin(), D_dyn.end(), rv.begin());
+    return bp::make_tuple(amps, rv);
+  }
+
   namespace {
     void init_module() {
       ed_data_wrapper<double>::wrap();
@@ -452,6 +508,11 @@ namespace boost_python {
 
       bp::def("hermitian_eigen", &hermitian_eigen_for_test<double>,
         (bp::arg("matrix")));
+      bp::def("reset_for_test", &reset_for_test<double>,
+        (bp::arg("dc"), bp::arg("m"), bp::arg("RMf")));
+      bp::def("calc_amps_ext_for_test", &calc_amps_ext_for_test<double>,
+        (bp::arg("dc"), bp::arg("Ds"), bp::arg("grad_thickness"),
+          bp::arg("num"), bp::arg("idx")));
 
       scitbx::boost_python::RegisterPyPair<scitbx::mat3<double>, scitbx::vec3<double> >();
     }

@@ -141,6 +141,7 @@ namespace smtbx { namespace ED
       Kl(params.getKl()),
       Fc2Ug(params.getFc2Ug()),
       thickness(thickness),
+      U0_abs(0),
       thread_n(params.getThreadN())
     {
       mtx = boost::shared_ptr<boost::mutex>(new boost::mutex());
@@ -170,6 +171,19 @@ namespace smtbx { namespace ED
           complete_sorted_set[i]->Ug = Fcs_kin[j];
         }
       }
+    }
+
+    /* The absorptive potential, from F' on indices and F'(000) as
+    smtbx.ED.absorption computes them; used when params.getAbsorption() is
+    not 0. Not recomputed by build: it is whatever the caller last set.
+    */
+    void set_absorption(const af::shared<complex_t>& Fs_abs, FloatType F000_abs) {
+      SMTBX_ASSERT(Fs_abs.size() == indices.size());
+      Fcs_abs = af::shared<complex_t>(Fs_abs.size());
+      for (size_t i = 0; i < Fs_abs.size(); i++) {
+        Fcs_abs[i] = Fs_abs[i] * Fc2Ug;
+      }
+      U0_abs = F000_abs * Fc2Ug;
     }
 
     af::shared<size_t> fetch_selection(const miller::index<>& h, const mat3_t& RM) const {
@@ -298,6 +312,9 @@ namespace smtbx { namespace ED
     af::shared<typename utils<FloatType>::Reflection*> complete_sorted_set;
 
     af::shared<complex_t> Fcs_kin;
+    // U'(h) on indices and U'(000), empty and 0 unless set_absorption was called
+    af::shared<complex_t> Fcs_abs;
+    FloatType U0_abs;
     //
     lookup_t mi_lookup;
     int thread_n;
@@ -316,7 +333,7 @@ namespace smtbx { namespace ED
       const BeamGroup<FloatType>& beam_group,
       int mat_type)
       : data(data),
-      dc_f(mat_type),
+      dc_f(mat_type, data.params.getAbsorption()),
       beam_group(beam_group), beam_n(data.params.getBeamN()),
       K(data.K),
       thickness(data.thickness.value),
@@ -371,6 +388,10 @@ namespace smtbx { namespace ED
       ref_slice_t reflections = data.get_selection(h, RMf, true);
       indices = utils<FloatType>::build_Ug_matrix_N(A, Fcs_kin, mi_lookup,
         reflections, K, h, RMf, beam_n, useSg, wght);
+      if (dc_f.get_absorption() != 0 && !data.Fcs_abs.empty()) {
+        utils<FloatType>::add_absorptive_potential(A, data.Fcs_abs,
+          data.U0_abs, data.mi_lookup, indices);
+      }
       dc = dc_f.make(indices, K, beam_group.get_N(), thickness);
       return *this;
     }

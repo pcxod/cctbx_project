@@ -213,6 +213,36 @@ namespace smtbx { namespace ED
       }
     }
 
+    /* Adds i times the absorptive potential to a matrix from build_Ug_matrix
+    for the same beams: element (r,c) gets i U'(h_r - h_c), h_0 = {0,0,0}, the
+    diagonal i U'(000). U'(-h) = conj(U'(h)) as for U, which leaves A = H + iB
+    with H and B Hermitian (a_dyn_calculator::decompose).
+    */
+    static void add_absorptive_potential(cmat_t& A,
+      const af::shared<complex_t>& Us_abs, FloatType U0_abs,
+      const lookup_t& mi_lookup,
+      const af::shared<miller::index<> >& indices) // implicit {0,0,0} at 0
+    {
+      const complex_t I(0, 1);
+      const size_t n_beams = indices.size() + 1;
+      SMTBX_ASSERT(A.accessor().n_columns() == n_beams);
+      for (size_t i = 0; i < n_beams; i++) {
+        A(i, i) += I*U0_abs;
+      }
+      for (size_t i = 1; i < n_beams; i++) {
+        int ii = mi_lookup.find_hkl(indices[i - 1]);
+        SMTBX_ASSERT(ii >= 0);
+        A(i, 0) += I*Us_abs[ii];
+        A(0, i) += I*std::conj(Us_abs[ii]);
+        for (size_t j = i + 1; j < n_beams; j++) {
+          int i_m_j = mi_lookup.find_hkl(indices[i - 1] - indices[j - 1]);
+          SMTBX_ASSERT(i_m_j >= 0);
+          A(i, j) += I*Us_abs[i_m_j];
+          A(j, i) += I*std::conj(Us_abs[i_m_j]);
+        }
+      }
+    }
+
     static bool sort_beams(const std::pair<size_t, FloatType>& a,
       const std::pair<size_t, FloatType>& b)
     {

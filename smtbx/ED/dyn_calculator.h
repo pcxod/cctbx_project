@@ -82,7 +82,7 @@ namespace smtbx { namespace ED
       FloatType thickness)
       : indices(indices),
       A(mat_Ug), K(K), RMf(RMf), N(N),
-      thickness(thickness)
+      thickness(thickness), absorption(0)
     {}
 
     a_dyn_calculator(const af::shared<miller::index<> >& indices,
@@ -91,7 +91,7 @@ namespace smtbx { namespace ED
       FloatType thickness)
       : indices(indices),
       K(K), N(N),
-      thickness(thickness)
+      thickness(thickness), absorption(0)
     {}
 
     virtual ~a_dyn_calculator() {}
@@ -151,17 +151,19 @@ namespace smtbx { namespace ED
     */
     struct work_t {
       hermitian_eigen_scratch<FloatType> eigen;
-      std::vector<FloatType> ev;
-      cmat_t A_cjt, G, W, T, M;
-      std::vector<complex_t> exps, im, im_dt;
+      std::vector<FloatType> ev, ev_im;
+      cmat_t A_cjt, G, W, T, M, B;
+      std::vector<complex_t> exps, im, im_dt, w;
       std::vector<FloatType> m_dot;
 
       void size_for(std::size_t n) {
         if (ev.size() < n) {
           ev.resize(n);
+          ev_im.resize(n);
           exps.resize(n);
           im.resize(n);
           im_dt.resize(n);
+          w.resize(n);
         }
         if (static_cast<std::size_t>(A_cjt.accessor().n_columns()) != n) {
           A_cjt.resize(af::mat_grid(n, n));
@@ -169,6 +171,7 @@ namespace smtbx { namespace ED
           W.resize(af::mat_grid(n, n));
           T.resize(af::mat_grid(n, n));
           M.resize(af::mat_grid(n, n));
+          B.resize(af::mat_grid(n, n));
         }
         if (m_dot.size() < 2*n*n) {
           m_dot.resize(2*n*n);
@@ -176,6 +179,186 @@ namespace smtbx { namespace ED
       }
     };
     mutable work_t work;
+
+    /** @brief The eigensystem of A, which every calc_amps* starts from.
+
+    On exit A holds the right eigenvectors in its columns, work.ev and
+    work.ev_im the real and imaginary parts of the eigenvalues and, with
+    full_inv or exact absorption, work.A_cjt the inverse of the eigenvector
+    matrix. Without absorption A is Hermitian, its eigenvectors orthonormal and
+    that inverse just A^H.
+
+    Absorption (smtbx.ED.absorption; Colmey, Doherty, Malik & Midgley, Acta
+    Cryst. (2026). A82, doi:10.1107/S2053273326009459) makes the potential
+    U + iU', so A becomes H + iB with H and B Hermitian, B coming from U' --
+    and A is not Hermitian:
+      1 - first order in B: the eigenvectors of H and eigenvalues
+          l_k + i c_k^H B c_k, as Bloch-wave codes have long done (Hirsch et
+          al., Electron Microscopy of Thin Crystals). The eigenvectors stay
+          orthonormal, at the cost of two more products per call. They rotate
+          with H, so G takes the real gaps l_i - l_j, and c_k^H B c_k moves
+          with them (build_m_dot, add_dq).
+      2 - exact: the eigensystem of H + iB itself (zgeev) and a true inverse
+          (zgetrf/zgetri), A being no longer normal. Daleckii-Krein holds for
+          any diagonalisable matrix, so dI/dp is exact.
+    Both leave dU'/dp out: U' is held fixed while the derivatives are taken.
+    */
+    void decompose(size_t n, bool full_inv) {
+      work.size_for(n);
+      FloatType *ev = &work.ev[0], *ev_im = &work.ev_im[0];
+      cmat_t &A_cjt = work.A_cjt;
+      if (absorption == 2) {
+#if defined(USE_FAST_LINALG)
+        SMTBX_ASSERT(fast_linalg::is_initialised());
+        const lapack_int ln = static_cast<lapack_int>(n);
+        /* geev overwrites its input, so it works on a copy in T. The row-major
+           LAPACKE checks ldvl >= n even with no left vectors wanted. */
+        std::copy(A.begin(), A.end(), work.T.begin());
+        lapack_int info = fast_linalg::geev(fast_linalg::LAPACK_ROW_MAJOR,
+          'N', 'V', ln, work.T.begin(), ln, &work.w[0], 0, ln,
+          work.W.begin(), ln);
+        SMTBX_ASSERT(!info)(info);
+        std::copy(work.W.begin(), work.W.end(), A.begin());
+        std::copy(work.W.begin(), work.W.end(), A_cjt.begin());
+        std::vector<lapack_int> ipiv(n);
+        info = fast_linalg::getrf(fast_linalg::LAPACK_ROW_MAJOR, ln, ln,
+          A_cjt.begin(), ln, &ipiv[0]);
+        SMTBX_ASSERT(!info)(info);
+        info = fast_linalg::getri(fast_linalg::LAPACK_ROW_MAJOR, ln,
+          A_cjt.begin(), ln, &ipiv[0]);
+        SMTBX_ASSERT(!info)(info);
+        for (size_t k = 0; k < n; k++) {
+          ev[k] = work.w[k].real();
+          ev_im[k] = work.w[k].imag();
+        }
+#else
+        SMTBX_ERROR("Exact absorption needs fast_linalg");
+#endif
+        return;
+      }
+      cmat_t &B = work.B;
+      if (absorption == 1) {
+        // H = (A + A^H)/2 stays in A, B = (A - A^H)/2i
+        for (size_t i = 0; i < n; i++) {
+          B(i, i) = A(i, i).imag();
+          A(i, i) = A(i, i).real();
+          for (size_t j = i + 1; j < n; j++) {
+            const complex_t u = A(i, j), l = std::conj(A(j, i));
+            A(i, j) = (u + l)/FloatType(2);
+            A(j, i) = std::conj(A(i, j));
+            B(i, j) = complex_t(0, -0.5)*(u - l);
+            B(j, i) = std::conj(B(i, j));
+          }
+        }
+      }
+      // heev replaces A with column-wise eigenvectors
+      hermitian_eigen(A.begin(), n, ev, work.eigen);
+      if (absorption == 1) {
+        /* c_k^H B c_k, real for a Hermitian B, from T = B C; with full_inv all
+           of C^H B C replaces B, the derivatives needing it (build_m_dot) */
+        cmat_t &T = work.T;
+        for (size_t i = 0; i < n; i++) {
+          for (size_t k = 0; k < n; k++) {
+            complex_t s(0, 0);
+            for (size_t j = 0; j < n; j++) {
+              s += B(i, j)*A(j, k);
+            }
+            T(i, k) = s;
+          }
+        }
+        for (size_t k = 0; k < n; k++) {
+          for (size_t l = (full_inv ? 0 : k); l < (full_inv ? n : k + 1); l++) {
+            complex_t s(0, 0);
+            for (size_t i = 0; i < n; i++) {
+              s += std::conj(A(i, k))*T(i, l);
+            }
+            B(k, l) = s;
+          }
+          ev_im[k] = B(k, k).real();
+        }
+      }
+      if (full_inv) {
+        for (size_t i = 0; i < n; i++) {
+          A_cjt(i, i) = std::conj(A(i, i));
+          for (size_t j = i + 1; j < n; j++) {
+            A_cjt(i, j) = std::conj(A(j, i));
+            A_cjt(j, i) = std::conj(A(i, j));
+          }
+        }
+      }
+    }
+
+    complex_t eig(size_t i) const {
+      return complex_t(work.ev[i], work.ev_im[i]);
+    }
+
+    /// exp(l_i exp_k) for eigenvalue i, complex with absorption
+    complex_t eig_exp(size_t i, const complex_t& exp_k) const {
+      return absorption == 0 ? std::exp(work.ev[i]*exp_k)
+        : std::exp(eig(i)*exp_k);
+    }
+
+    /// element (i, 0) of the inverse of the eigenvectors, after decompose
+    complex_t inv0(size_t i) const {
+      return absorption == 2 ? work.A_cjt(i, 0) : std::conj(A(0, i));
+    }
+
+    /** The exponentials, the incident column of the inverse weighted by them
+        (and by their thickness derivative) and the divided differences G, from
+        what decompose(n, true) left: the part of an extended call that is the
+        same in every formulation but for exp_k. */
+    void prepare_exps(size_t n, const complex_t& exp_k, const complex_t& k_dt,
+      bool grad_thickness)
+    {
+      const FloatType *ev = &work.ev[0];
+      const cmat_t &A_cjt = work.A_cjt;
+      cmat_t &G = work.G;
+      complex_t *exps = &work.exps[0], *im = &work.im[0],
+        *im_dt = &work.im_dt[0];
+      for (size_t i = 0; i < n; i++) {
+        exps[i] = eig_exp(i, exp_k);
+        // diagonal by first row of A*
+        im[i] = exps[i] * A_cjt(i, 0);
+        if (grad_thickness) {
+          // diagonal_dt by first row of A* (dI/dThickness)
+          im_dt[i] = absorption == 0 ? exps[i] * ev[i] * k_dt * A_cjt(i, 0)
+            : exps[i] * eig(i) * k_dt * A_cjt(i, 0);
+        }
+      }
+      // !need only num rows!
+      for (size_t i = 0; i < n; i++) {
+        G(i, i) = exps[i] * exp_k;
+        for (size_t j = i + 1; j < n; j++) {
+          // first order: the eigenvectors are H's, rotating with its real gaps
+          G(i, j) = absorption != 2 ? (exps[i] - exps[j]) / (ev[i] - ev[j])
+            : (exps[i] - exps[j]) / (eig(i) - eig(j));
+          G(j, i) = G(i, j);
+        }
+      }
+    }
+
+    /** First-order absorption: q_k = c_k^H B c_k follows the eigenvectors of
+        H, dq_k = 2 Re sum_l Bt(k,l) V(l,k)/(l_k - l_l) with Bt = C^H B C and
+        V = C^H D C, and enters the amplitude as i dq_k beside dl_k = V(k,k) on
+        the diagonal of G o V: df(k) += G(k,k) i dq_k A*(k,0). For one D, the
+        form calc_amps_ext uses; build_m_dot folds the same into W. */
+    void add_dq(const cmat_t& V, af::shared<complex_t>& df) const {
+      if (absorption != 1) {
+        return;
+      }
+      const cmat_t &Bt = work.B, &G = work.G, &A_cjt = work.A_cjt;
+      const FloatType *ev = &work.ev[0];
+      const size_t n = V.accessor().n_columns();
+      for (size_t k = 0; k < n; k++) {
+        complex_t s(0, 0);
+        for (size_t l = 0; l < n; l++) {
+          if (l != k) {
+            s += Bt(k, l)*V(l, k)/(ev[k] - ev[l]);
+          }
+        }
+        df[k] += G(k, k)*complex_t(0, 2*s.real())*A_cjt(k, 0);
+      }
+    }
 
     /** @brief One output beam's row of dI/dp, for every refined parameter.
 
@@ -188,8 +371,11 @@ namespace smtbx { namespace ED
     Every factor of W is a property of the eigendecomposition, not of the
     parameter. Substituting V_p and gathering the sums the other way round,
 
-      dp = sum_ab D_p(a,b) sum_ij conj(A(a,i)) W(i,j) A(b,j)
-         = sum_ab D_p(a,b) M(a,b),   M = conj(A) . W . A^T
+      dp = sum_ab D_p(a,b) sum_ij A*(i,a) W(i,j) A(b,j)
+         = sum_ab D_p(a,b) M(a,b),   M = A*^T . W . A^T
+
+    with A* the inverse of the eigenvectors: A^H, conj(A) transposed, unless
+    the absorption is exact (decompose).
 
     and M does not depend on the parameter either. So the two matrix products
     are done once here rather than once per parameter, and what is left per
@@ -231,6 +417,22 @@ namespace smtbx { namespace ED
           W(i, j) = a_i*G(i, j)*A_cjt(j, 0);
         }
       }
+      /* First-order absorption (add_dq): the i dq_k term adds
+         sum_k Re(i W(k,k)) dq_k, linear in V like the rest, so it goes into W:
+         W(l,k) += -2 Im W(k,k) Bt(k,l)/(l_k - l_l). The diagonal is not
+         touched, so every W(k,k) read is still the plain one. */
+      if (absorption == 1) {
+        const cmat_t &Bt = work.B;
+        const FloatType *ev = &work.ev[0];
+        for (size_t k = 0; k < n; k++) {
+          const FloatType w_k = -2*W(k, k).imag();
+          for (size_t l = 0; l < n; l++) {
+            if (l != k) {
+              W(l, k) += w_k*Bt(k, l)/(ev[k] - ev[l]);
+            }
+          }
+        }
+      }
       /* M = conj(A) . W . A^T, the two products that used to be A* D_p A once
          per parameter. Done once, with no D in them at all.
 
@@ -252,7 +454,7 @@ namespace smtbx { namespace ED
       std::fill(M.begin(), M.end(), complex_t(0, 0));
       for (size_t a = 0; a < n; a++) {
         for (size_t i = 0; i < n; i++) {
-          const complex_t c = std::conj(A(a, i));
+          const complex_t c = A_cjt(i, a);
           for (size_t b = 0; b < n; b++) {
             M(a, b) += c*T(i, b);
           }
@@ -303,6 +505,9 @@ namespace smtbx { namespace ED
     cmat_t A;
     mat3_t RMf;
     FloatType thickness;
+  public:
+    /// 0 none, 1 first order, 2 exact; set by dyn_calculator_factory
+    int absorption;
   };
 
 
@@ -316,7 +521,8 @@ namespace smtbx { namespace ED
   class dyn_calculator_factory {
   public:
     ED_UTIL_TYPEDEFS;
-    dyn_calculator_factory(int type);
+    // absorption: 0 none, 1 first order, 2 exact (a_dyn_calculator::decompose)
+    dyn_calculator_factory(int type, int absorption = 0);
 
     boost::shared_ptr<a_dyn_calculator<FloatType> > make(
       const af::shared<miller::index<> >& indices,
@@ -330,8 +536,9 @@ namespace smtbx { namespace ED
       const af::shared<miller::index<> >& indices,
       const cart_t& K, const cart_t& N,
       FloatType thickness) const;
+    int get_absorption() const { return absorption; }
   private:
-    int type;
+    int type, absorption;
   };
 
 }}

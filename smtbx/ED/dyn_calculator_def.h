@@ -31,15 +31,14 @@ namespace smtbx { namespace ED
       using namespace fast_linalg;
       const size_t n_beams = this->A.accessor().n_columns();
       this->work.size_for(n_beams);
-      FloatType *ev = &this->work.ev[0];
-      // heev replaces A with column-wise eigenvectors
-      hermitian_eigen(this->A.begin(), n_beams, ev, this->work.eigen);
+      // A becomes the eigenvectors
+      this->decompose(n_beams, false);
       const FloatType Kl = this->K.length();
       const complex_t exp_k(0, scitbx::constants::pi * this->thickness / Kl);
       af::shared<complex_t> im(n_beams);
       // diagonal by first row of A*
       for (size_t i = 0; i < n_beams; i++) {
-        im[i] = std::exp(ev[i] * exp_k) * std::conj(this->A(0, i));
+        im[i] = this->eig_exp(i, exp_k) * this->inv0(i);
       }
       af::shared<complex_t> rv(num);
       const size_t off = include_incident ? 0 : 1;
@@ -55,14 +54,13 @@ namespace smtbx { namespace ED
       using namespace fast_linalg;
       const size_t n_beams = this->A.accessor().n_columns();
       this->work.size_for(n_beams);
-      FloatType *ev = &this->work.ev[0];
-      // heev replaces A with column-wise eigenvectors
-      hermitian_eigen(this->A.begin(), n_beams, ev, this->work.eigen);
+      // A becomes the eigenvectors
+      this->decompose(n_beams, false);
       const FloatType Kl = this->K.length();
       const complex_t exp_k(0, scitbx::constants::pi * this->thickness / Kl);
       complex_t res;
       for (size_t i = 0; i < n_beams; i++) {
-        res += this->A(idx, i) * std::exp(ev[i] * exp_k) * std::conj(this->A(0, i));
+        res += this->A(idx, i) * this->eig_exp(i, exp_k) * this->inv0(i);
       }
       return res;
     }
@@ -79,41 +77,15 @@ namespace smtbx { namespace ED
       using namespace fast_linalg;
       const size_t n_beams = this->A.accessor().n_columns();
       this->work.size_for(n_beams);
-      FloatType *ev = &this->work.ev[0];
-      // heev replaces A with column-wise eigenvectors
-      hermitian_eigen(this->A.begin(), n_beams, ev, this->work.eigen);
-      cmat_t &A_cjt = this->work.A_cjt;
+      // A becomes the eigenvectors, A_cjt their inverse
+      this->decompose(n_beams, true);
       const FloatType Kl = this->K.length();
       const complex_t exp_k(0, scitbx::constants::pi * this->thickness / Kl),
         k_dt(0, scitbx::constants::pi / Kl);
-      complex_t *exps = &this->work.exps[0], *im = &this->work.im[0],
-        *im_dt = &this->work.im_dt[0];
-      for (size_t i = 0; i < n_beams; i++) {
-        A_cjt(i, i) = std::conj(this->A(i, i));
-        for (size_t j = i + 1; j < n_beams; j++) {
-          A_cjt(i, j) = std::conj(this->A(j, i));
-          A_cjt(j, i) = std::conj(this->A(i, j));
-        }
-      }
-      for (size_t i = 0; i < n_beams; i++) {
-        exps[i] = std::exp(ev[i] * exp_k);
-        // diagonal by first row of A*
-        im[i] = exps[i] * A_cjt(i, 0);
-        if (grad_thickness) {
-          // diagonal_dt by first row of A* (dI/dThickness)
-          im_dt[i] = exps[i] * ev[i] * k_dt * A_cjt(i, 0);
-        }
-      }
-      // !need only num rows!
+      this->prepare_exps(n_beams, exp_k, k_dt, grad_thickness);
+      const complex_t *im = &this->work.im[0], *im_dt = &this->work.im_dt[0];
+      cmat_t &A_cjt = this->work.A_cjt;
       cmat_t &G = this->work.G;
-      for (size_t i = 0; i < n_beams; i++) {
-        //G(i, i) = exps[i];
-        G(i, i) = exps[i] * exp_k;
-        for (size_t j = i + 1; j < n_beams; j++) {
-          G(i, j) = (exps[i] - exps[j]) / (ev[i] - ev[j]);
-          G(j, i) = G(i, j);
-        }
-      }
       // last column - dI_dT
       size_t d_T_off = Ds_kin.size();
       D_dyn.resize(af::mat_grid(num, d_T_off + (grad_thickness ? 1 : 0)));
@@ -146,6 +118,7 @@ namespace smtbx { namespace ED
             df[i] += G(i, j) * V(i, j) * A_cjt(j, 0);
           }
         }
+        this->add_dq(V, df);
         df = af::matrix_multiply(this->A.const_ref(), df.const_ref());
         // copy result to output (dI/dp - > |CI|^2)
         for (size_t i = 0; i < num; i++) {
@@ -169,41 +142,13 @@ namespace smtbx { namespace ED
       using namespace fast_linalg;
       const size_t n_beams = this->A.accessor().n_columns();
       this->work.size_for(n_beams);
-      FloatType *ev = &this->work.ev[0];
-      // heev replaces A with column-wise eigenvectors
-      hermitian_eigen(this->A.begin(), n_beams, ev, this->work.eigen);
-      cmat_t &A_cjt = this->work.A_cjt;
+      // A becomes the eigenvectors, A_cjt their inverse
+      this->decompose(n_beams, true);
       const FloatType Kl = this->K.length();
       const complex_t exp_k(0, scitbx::constants::pi * this->thickness / Kl),
         k_dt(0, scitbx::constants::pi / Kl);
-      complex_t *exps = &this->work.exps[0], *im = &this->work.im[0],
-        *im_dt = &this->work.im_dt[0];
-      for (size_t i = 0; i < n_beams; i++) {
-        A_cjt(i, i) = std::conj(this->A(i, i));
-        for (size_t j = i + 1; j < n_beams; j++) {
-          A_cjt(i, j) = std::conj(this->A(j, i));
-          A_cjt(j, i) = std::conj(this->A(i, j));
-        }
-      }
-      for (size_t i = 0; i < n_beams; i++) {
-        exps[i] = std::exp(ev[i] * exp_k);
-        // diagonal by first row of A*
-        im[i] = exps[i] * A_cjt(i, 0);
-        if (grad_thickness) {
-          // diagonal_dt by first row of A* (dI/dThickness)
-          im_dt[i] = exps[i] * ev[i] * k_dt * A_cjt(i, 0);
-        }
-      }
-      // !need only num rows!
-      cmat_t &G = this->work.G;
-      for (size_t i = 0; i < n_beams; i++) {
-        //G(i, i) = exps[i];
-        G(i, i) = exps[i] * exp_k;
-        for (size_t j = i + 1; j < n_beams; j++) {
-          G(i, j) = (exps[i] - exps[j]) / (ev[i] - ev[j]);
-          G(j, i) = G(i, j);
-        }
-      }
+      this->prepare_exps(n_beams, exp_k, k_dt, grad_thickness);
+      const complex_t *im = &this->work.im[0], *im_dt = &this->work.im_dt[0];
       // last column - dI_dT
       const size_t d_T_off = n_param;
       D_dyn.resize(af::mat_grid(1, d_T_off + (grad_thickness ? 1 : 0)));
@@ -246,7 +191,7 @@ namespace smtbx { namespace ED
         const miller::index<>& h = this->indices[i - 1];
         cart_t K_g = this->K + this->RMf * cart_t(h[0], h[1], h[2]);
         FloatType K_g_l = K_g.length();
-        this->A(i, i) = Kl * Kl - K_g_l * K_g_l;
+        this->A(i, i) += Kl * Kl - K_g_l * K_g_l;
         FloatType cos_theta = K_g * this->N / K_g_l;
         this->A(i, 0) *= cos_theta;
         this->A(0, i) *= cos_theta;

@@ -438,6 +438,12 @@ namespace smtbx { namespace ED
     FloatType getTopUpMaxSg() const { return values[19]; }
     FloatType getGroupWidth() const { return values[20]; }
     bool useSysAbs() const { return values.size() < 22 ? false : values[21] == 1; }
+    /* absorption: 0 none, 1 first order, 2 exact (a_dyn_calculator::decompose;
+    Colmey et al., Acta Cryst. (2026). A82, doi:10.1107/S2053273326009459);
+    the potential itself comes from N_beam_shared_data_base::set_absorption */
+    int getAbsorption() const {
+      return values.size() < 23 ? 0 : static_cast<int>(values[22]);
+    }
   };
 
 }}
