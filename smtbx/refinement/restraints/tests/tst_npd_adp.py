@@ -133,7 +133,54 @@ def exercise_inactive_atom_is_a_zero_row():
   print("\tinactive atom is a single zero-weight row")
 
 
+def is_pd(u_cart):
+  return min(adptbx.eigenvalues(u_cart)) > 0
+
+
+def exercise_npd_atoms_are_recovered():
+  """ Atoms that are already NPD where det/U_eq^3 cannot see it -- two
+  negative eigenvalues (det > 0, s would look healthy), a negative trace, all
+  three negative -- are restrained, and Gauss-Newton steps on the restraint
+  alone bring each back to positive-definite. Also the NPD and PD branches
+  meet at s = 0. """
+  w, s_target = 1e4, 0.001
+  rot = matrix.sqr((0.36, 0.48, -0.8, -0.8, 0.6, 0, 0.48, 0.64, 0.6))
+  def rotated(l):  # off-diagonal tensor with eigenvalues l
+    m = rot * matrix.diag(l) * rot.transpose()
+    return (m[0], m[4], m[8], m[1], m[2], m[5])
+  cases = [rotated(l) for l in ((-0.01, -0.01, 0.1),    # det > 0, s_old > 0
+                                (-0.02, -0.03, 0.01),   # trace < 0
+                                (-0.3, -0.03, -0.015),  # all negative
+                                (0.05, 0.04, -0.2))]    # deep, one axis
+  assert s_of(cases[0]) > s_target   # the old proxy called this one healthy
+  for u0 in cases:
+    u = list(u0)
+    r = adp.npd_adp(tuple(u), weight=w, s_target=s_target)
+    assert r.active() and r.s() < 0 and r.delta() > s_target, (u0, r.s())
+    for cycle in range(20):
+      r = adp.npd_adp(tuple(u), weight=w, s_target=s_target)
+      if not r.active():
+        break
+      g = [x / (2 * w * r.delta()) for x in r.gradients()]  # d(delta)/du
+      gg = sum(x * x for x in g)
+      u = [ui - r.delta() * gi / gg for ui, gi in zip(u, g)]
+    assert is_pd(u), (u0, cycle, adptbx.eigenvalues(u))
+  # continuity at the boundary: both proxies -> 0
+  for eps in (1e-6, -1e-6):
+    r = adp.npd_adp(rotated((0.05, 0.03, eps)), weight=w, s_target=s_target)
+    assert abs(r.s()) < 1e-4, (eps, r.s())
+  # and the least-squares row for an NPD atom is live
+  xs = one_atom_structure(cases[1])
+  proxies = adp.shared_npd_adp_proxy([
+    adp.npd_adp_proxy((0,), weight=w, s_target=s_target)])
+  eqns = restraints.manager(npd_adp_proxies=proxies).build_linearised_eqns(
+    xs, xs.parameter_map())
+  assert eqns.weights[0] == w and eqns.deltas[0] > s_target
+  print("\tNPD atoms are restrained and recovered")
+
+
 def run():
+  exercise_npd_atoms_are_recovered()
   exercise_s_and_activation()
   exercise_u_cart_gradient()
   exercise_linearise_design_row()
