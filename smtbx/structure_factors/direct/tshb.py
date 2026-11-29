@@ -42,16 +42,18 @@ def record_key(record):
   return ("label", record.label.upper())
 
 
-def write(file_name, atoms, header=None, min_version=1):
+def write(file_name, atoms, header=None, min_version=1, text=None):
   """ atoms: a sequence of atom(label, [shell(l, alpha, c), ...]).
   header: extra "key: value" lines, a dict; "AD: false" is honoured by the
   reader as in a .tsc. The lowest version that holds the records is written,
-  never below min_version.
+  never below min_version. text: the whole header verbatim instead (bytes),
+  so a stored file is rewritten byte for byte (tshb_cif).
   """
-  lines = ["FRAME: cartesian", "UNITS: angstrom"]
-  for k, v in (header or {}).items():
-    lines.append("%s: %s" % (k, v))
-  text = ("\n".join(lines)).encode("utf-8")
+  if text is None:
+    lines = ["FRAME: cartesian", "UNITS: angstrom"]
+    for k, v in (header or {}).items():
+      lines.append("%s: %s" % (k, v))
+    text = ("\n".join(lines)).encode("utf-8")
   version = max(min_version,
     4 if any(a.key is not None or a.part for a in atoms) else
     3 if any(a.z for a in atoms) else

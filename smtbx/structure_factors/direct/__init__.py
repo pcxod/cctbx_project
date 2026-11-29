@@ -1,6 +1,7 @@
 from __future__ import absolute_import, division, print_function
 import boost_adaptbx.boost.python as bp
 import warnings
+import cctbx.array_family.flex  # noqa: the ext's miller::index converters live there
 ext = bp.import_ext("smtbx_structure_factors_direct_ext")
 
 class constructed_with_xray_structure(object):
