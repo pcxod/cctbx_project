@@ -5138,7 +5138,8 @@ class array(set):
     return result
 
   def as_xray_observations(self, scale_indices=None, twin_fractions=None,
-                           twin_components=None, wavelengths=None):
+                           twin_components=None, wavelengths=None,
+                           twin_cutoff=True):
     assert self.observation_type() is None or (
            self.is_xray_amplitude_array() or self.is_xray_intensity_array())
     assert self.is_real_array()
@@ -5167,11 +5168,12 @@ class array(set):
         data=result.data,
         sigmas=result.sigmas).set_observation_type(self)
     else: #HKLF 4
-      # old: no unit cell, so twin mates of non-integral laws were rounded
-      # result = observations.observations(self.space_group(),
-      #   self.indices(), self.data(), self.sigmas(), tw_cmps)
+      # with the cell, twin mates of a non-integral law that miss a node by
+      # more than 0.01 1/A are dropped (SHELXL); twin_cutoff=False rounds them
+      # to the nearest node, which some deposits were refined with (4088875)
+      cell = (self.unit_cell(),) if twin_cutoff else ()
       result = observations.observations(self.space_group(),
-        self.indices(), self.data(), self.sigmas(), tw_cmps, self.unit_cell())
+        self.indices(), self.data(), self.sigmas(), tw_cmps, *cell)
       result.fo_sq = self
     # synchronise the life-time of the reference objects
     result.ref_twin_fractions = twin_fractions
