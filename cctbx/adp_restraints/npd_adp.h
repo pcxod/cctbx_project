@@ -27,6 +27,21 @@ namespace cctbx { namespace adp_restraints {
       the only non-smoothness is the switch at the threshold, handled by adding
       the equation with zero weight when inactive.
 
+      det/U_eq^3 only tracks an atom that is still PD or has just lost one
+      axis. An atom that is already NPD further out is invisible to it: with
+      two negative eigenvalues det > 0 and s can look healthy, and with a
+      non-positive trace s is undefined. Such atoms (any leading minor <= 0)
+      are restrained on their eigenvalues instead,
+
+          s = lambda_min / m,   m = (|l1| + |l2| + |l3|)/3,
+
+      still dimensionless, 0 at the boundary like det/U_eq^3 and negative
+      below it, so the same target and weight apply. Its row raises only the
+      offending axis: m is held fixed in the derivative, because
+      differentiating it would push the other negative axes deeper to inflate
+      m. So an atom that arrives NPD is pulled back, not just stopped from
+      crossing.
+
       The target and the weight are carried on the proxy, so a caller can tune
       them.
    */
@@ -144,17 +159,14 @@ namespace cctbx { namespace adp_restraints {
   protected:
     void init(scitbx::sym_mat3<double> const &u) {
       double const a = u[0], b = u[1], c = u[2], d = u[3], e = u[4], f = u[5];
-      double const u_eq = (a + b + c) / 3;
-      // U_eq is positive for any physical atom, even a slightly NPD one whose
-      // trace is still positive; guard the division for a grossly wrong atom
-      // rather than divide by zero.
-      if (u_eq <= 1e-12) {
-        active_ = false;
-        delta_ = 0;
-        s_ = -1;   // definitely not positive definite
+      double const det = a*b*c + 2*d*e*f - a*f*f - b*e*e - c*d*d;
+      // Sylvester: PD iff all leading minors are positive. Anything else is
+      // NPD, and is restrained on its eigenvalues (see the class comment).
+      if (!(a > 0 && a*b - d*d > 0 && det > 0)) {
+        init_npd(u);
         return;
       }
-      double const det = a*b*c + 2*d*e*f - a*f*f - b*e*e - c*d*d;
+      double const u_eq = (a + b + c) / 3;  // > 0, U is PD here
       double const ueq3 = u_eq*u_eq*u_eq;
       s_ = det / ueq3;
       active_ = use_u_aniso && (s_ < s_target);
@@ -185,6 +197,28 @@ namespace cctbx { namespace adp_restraints {
       ds[5] = det_f*inv_ueq3;
       // delta = s_target - s, so d(delta)/d(u_cart) = -d(s)/d(u_cart)
       for (int i=0; i<6; i++) cart_grad_[i] = -ds[i];
+    }
+
+    // s = lambda_min/m for an NPD tensor. d(lambda_min)/dU = v v^T for its
+    // eigenvector v, written per independent component like ds above (the
+    // off-diagonals twice); m is held fixed.
+    void init_npd(scitbx::sym_mat3<double> const &u) {
+      adptbx::eigensystem<double> es(u);
+      scitbx::vec3<double> const &l = es.values();
+      int k = 0;
+      for (int i=1; i<3; i++) if (l[i] < l[k]) k = i;
+      double const m = (std::abs(l[0]) + std::abs(l[1]) + std::abs(l[2])) / 3;
+      s_ = m > 1e-12 ? l[k] / m : 0;
+      active_ = use_u_aniso && m > 1e-12 && s_ < s_target;
+      if (!active_) {  // a zero tensor has no axis to raise
+        delta_ = 0;
+        return;
+      }
+      delta_ = s_target - s_;
+      scitbx::vec3<double> const &v = es.vectors(k);
+      double const g = -1 / m;  // delta = s_target - s
+      cart_grad_ = scitbx::sym_mat3<double>(g*v[0]*v[0], g*v[1]*v[1],
+        g*v[2]*v[2], 2*g*v[0]*v[1], 2*g*v[0]*v[2], 2*g*v[1]*v[2]);
     }
 
     bool active_;

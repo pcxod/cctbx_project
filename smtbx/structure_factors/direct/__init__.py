@@ -1,5 +1,7 @@
 from __future__ import absolute_import, division, print_function
 import boost_adaptbx.boost.python as bp
+import warnings
+import cctbx.array_family.flex  # noqa: the ext's miller::index converters live there
 ext = bp.import_ext("smtbx_structure_factors_direct_ext")
 
 class constructed_with_xray_structure(object):
@@ -54,6 +56,12 @@ class constructed_with_xray_structure(object):
           xs.space_group(),
           not xs.space_group().is_origin_centric(),
           xs.scattering_type_registry())
+        missed = self.scatterer_contribution.scatterers_not_in_table()
+        if len(missed):
+          warnings.warn("%s covers %d of %d atoms; spherical form factors for: %s"
+                % (table_file_name, xs.scatterers().size() - len(missed),
+                   xs.scatterers().size(),
+                   " ".join(xs.scatterers()[i].label for i in missed)))
 
     args = (xs.unit_cell(),
             xs.space_group(),
