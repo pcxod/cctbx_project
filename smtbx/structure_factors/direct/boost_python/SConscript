@@ -6,9 +6,12 @@ env = env_smtbx_boost_python_ext.Clone()
 # (SHCCFLAGS, as they come last on the command line, after the fast math flags)
 import platform
 env_avx2 = env.Clone()
-if env_etc.compiler == "win32_cl":
+# off x86-64 (Windows ARM64 included) the file compiles to nothing, atom_batch.h
+if platform.machine().lower() not in ("x86_64", "amd64"):
+  pass
+elif env_etc.compiler == "win32_cl":
   env_avx2.Append(SHCCFLAGS=["/arch:AVX2", "/fp:precise"])
-elif platform.machine().lower() in ("x86_64", "amd64"):
+else:
   env_avx2.Append(SHCCFLAGS=["-mavx2", "-mfma", "-fno-fast-math"])
 
 env.SharedLibrary(target="#lib/smtbx_structure_factors_direct_ext", source=[
