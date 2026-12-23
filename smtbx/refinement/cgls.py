@@ -1001,6 +1001,7 @@ class cgls_iterations(normal_eqns_solving.iterations):
       # the first build works one out for itself, having none to be told
       scale_factor = None
 
+    converged = False
     while self.n_iterations < self.n_max_iterations:
       problem = self.problem_for(ls, scale_factor)
       problem.set_damping(self.damping_value)
@@ -1030,7 +1031,9 @@ class cgls_iterations(normal_eqns_solving.iterations):
       scale_factor = problem.scale_factor
       # after end_cycle, so that a caller reporting on the cycle has had its
       # say and can base the decision on what it worked out
-      if self.had_small_enough_shifts(step, ls): break
+      if self.had_small_enough_shifts(step, ls):
+        converged = True
+        break
 
     # A run has to close on a pass over the final model, because report_state
     # describes the model each cycle *entered* with -- without a closing pass
@@ -1043,6 +1046,11 @@ class cgls_iterations(normal_eqns_solving.iterations):
     # and for an objective-only close it is obsolete without being replaced.
     ls.solver_scale_factor = ls.scale_factor()
     if bracketed:
+      self.non_linear_ls.build_up(
+        objective_only=not self.compute_standard_uncertainties)
+    elif self.n_iterations and not converged:
+      # the cycle limit ended the run on a shift the last build never saw
+      ls.overridden_scale_factor = scale_factor
       self.non_linear_ls.build_up(
         objective_only=not self.compute_standard_uncertainties)
     # The scale factor the run finished on, kept past the override.

@@ -204,6 +204,7 @@ class naive_iterations_with_damping_and_shift_limit(
   def do(self):
     self.n_iterations = 0
     do_last = False
+    step_too_small = False
     while self.n_iterations < self.n_max_iterations:
       self.non_linear_ls.build_up()
       if self.has_gradient_converged_to_zero():
@@ -216,6 +217,10 @@ class naive_iterations_with_damping_and_shift_limit(
       self.non_linear_ls.step_forward()
       self.n_iterations += 1
       if do_last or step_too_small: break
+    if self.n_iterations and not (do_last or step_too_small):
+      # the cycle limit ended the run on a shift: build once more, without
+      # stepping, so that what is reported belongs to the final model
+      self.non_linear_ls.build_up()
 
   def __str__(self):
     return "pure Gauss-Newton with damping and shift scaling"

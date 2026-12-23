@@ -514,6 +514,24 @@ def origin_fixed_structure(site_delta=0., u_delta=0.):
   return xs
 
 
+def exercise_closing_build_at_cycle_limit():
+  """ A run the cycle limit ends reports on the model it leaves behind.
+
+  The normal matrix mode builds once per cycle and has no closing build of its
+  own, so the last shift would otherwise be one the reported R, Fc and s.u.
+  never saw.
+  """
+  observations = observations_from(reference_structure())
+  ls = least_squares_for(shaken_structure(), observations,
+                         consistent_weighting)
+  cycles = cgls.cgls_iterations(ls, n_max_iterations=2, mode='normal_matrix')
+  assert cycles.n_iterations == 2
+  reported = ls.objective()
+  ls.build_up()
+  assert approx_equal(reported, ls.objective(), eps=1e-12), (
+    reported, ls.objective())
+
+
 def exercise_damping():
   """ DAMP shall mean here what it means for Gauss-Newton.
 
@@ -864,6 +882,7 @@ def run():
   exercise_single_precision_refines()
   exercise_no_flag_shadows_a_method()
   exercise_every_mode_refines()
+  exercise_closing_build_at_cycle_limit()
   exercise_damping()
   exercise_journal()
   exercise_mode_selection()
