@@ -15,6 +15,8 @@ tst_list = [
     "$D/masks/tests/tst_mask_inputs.py",
     "$D/masks/tests/tst_occupancy_weighting.py",
     "$D/structure_factors/direct/tests/tst_standard_xray.py",
+    ["$D/structure_factors/direct/tests/tst_standard_xray.py", "--batched"],
+    "$D/structure_factors/direct/tests/tst_atom_batch.py",
     "$D/structure_factors/direct/tests/tst_table_based.py",
     "$D/structure_factors/direct/tests/tst_tshb.py",
     "$D/structure_factors/direct/tests/tst_tshb_cif.py",

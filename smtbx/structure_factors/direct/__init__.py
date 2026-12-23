@@ -4,6 +4,13 @@ import warnings
 import cctbx.array_family.flex  # noqa: the ext's miller::index converters live there
 ext = bp.import_ext("smtbx_structure_factors_direct_ext")
 
+# Whether to sum over the atoms four at a time, with AVX2 instructions, where
+# the processor has them: the initial value of the attribute "batched" of the
+# objects made below. Fc and its gradients then differ by rounding errors from
+# those of the default. No effect with tabulated aspherical form factors, a
+# dispersion correction or custom trigonometry.
+batched_by_default = False
+
 class constructed_with_xray_structure(object):
 
   def __init__(self, xray_structure, table_file_name=None, reflections=None,
@@ -73,6 +80,8 @@ class constructed_with_xray_structure(object):
       kwds['disp_correction'] = disp_correction
     super(constructed_with_xray_structure, self).__init__(*args, **kwds)
     self.xray_structure = xray_structure
+    if hasattr(self, "batched"):
+      self.batched = batched_by_default
 
 class f_calc_modulus_squared_with_std_trigonometry(
   constructed_with_xray_structure,

@@ -8,8 +8,37 @@
 #include <boost/python/return_internal_reference.hpp>
 #include <boost/python/manage_new_object.hpp>
 
+#if defined(_MSC_VER) && defined(SMTBX_ATOM_BATCH_HAS_AVX2_KERNEL)
+#include <intrin.h>
+#endif
+
 namespace smtbx { namespace structure_factors { namespace direct {
   namespace boost_python {
+
+    /// The kernel for the processor we are running on, null if there is none
+    atom_batch_kernel best_atom_batch_kernel() {
+#ifdef SMTBX_ATOM_BATCH_HAS_AVX2_KERNEL
+  #ifdef _MSC_VER
+      int r[4];
+      __cpuid(r, 0);
+      if (r[0] < 7) return 0;
+      __cpuid(r, 1);
+      int const fma_osxsave_avx = 1 << 12 | 1 << 27 | 1 << 28;
+      if ((r[2] & fma_osxsave_avx) != fma_osxsave_avx) return 0;
+      // whether the operating system saves the xmm and ymm registers
+      if ((_xgetbv(0) & 6) != 6) return 0;
+      __cpuidex(r, 7, 0);
+      if (!(r[1] & 1 << 5)) return 0; // AVX2
+  #else
+      if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) {
+        return 0;
+      }
+  #endif
+      return atom_batch_avx2;
+#else
+      return 0;
+#endif
+    }
 
     template <class wt>
     struct fc_for_one_h_class : boost::python::class_<wt>
@@ -138,6 +167,15 @@ namespace smtbx { namespace structure_factors { namespace direct {
           ;
         }
 
+      template <class wt>
+      static bool batched(wt const &self) { return self.batched.kernel != 0; }
+
+      /// Stays false on a processor there is no kernel for
+      template <class wt>
+      static void set_batched(wt &self, bool flag) {
+        self.batched.kernel = flag ? best_atom_batch_kernel() : 0;
+      }
+
       static void wrap_std_trigo(char const *core_name) {
         using namespace boost::python;
         typedef one_h::std_trigonometry<FloatType,
@@ -146,6 +184,7 @@ namespace smtbx { namespace structure_factors { namespace direct {
         std::string name(core_name);
         name += std::string("_with_std_trigonometry");
         fc_for_one_h_class<wt>(name)
+          .add_property("batched", batched<wt>, set_batched<wt>)
           .def(init<uctbx::unit_cell const &,
                     sgtbx::space_group const &,
                     af::shared< xray::scatterer<float_type> > const &,

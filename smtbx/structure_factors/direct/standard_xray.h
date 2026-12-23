@@ -12,8 +12,10 @@
 #include <cctbx/xray/dispersion_radial.h>
 #include <smtbx/import_cctbx.h>
 #include <smtbx/import_scitbx_af.h>
+#include <smtbx/structure_factors/direct/atom_batch.h>
 
 #include <boost/shared_ptr.hpp>
+#include <boost/static_assert.hpp>
 #include <iostream>
 
 namespace smtbx { namespace structure_factors { namespace direct {
@@ -1032,6 +1034,162 @@ namespace smtbx { namespace structure_factors { namespace direct {
       }
     };
 
+    /** @brief The sum over scatterers of one reflection, several at a time.
+
+    Scatterers are gathered in batches, isotropic and anisotropic ones apart,
+    and a full batch is handed to the kernel. The gradients are then written
+    where the loop over scatterers in one_h::base_fc would have written them.
+    The terms of Fc are added in another order than by that loop, and exp, sin
+    and cos are the kernel's own, so the results agree to rounding only.
+     */
+    template <typename FloatType>
+    class batched_scatterers
+    {
+    public:
+      typedef FloatType float_type;
+      typedef std::complex<float_type> complex_type;
+      typedef xray::scatterer<float_type> scatterer_type;
+
+      /// Null, the default, for not using batches at all
+      atom_batch_kernel kernel;
+
+    private:
+      struct batch_t {
+        atom_batch atoms;
+        int n;
+        scatterer_type const *scatterers[atom_batch::capacity];
+        /// where the gradients of each scatterer go
+        complex_type *grads[atom_batch::capacity];
+      };
+
+      batch_t isotropic, anisotropic;
+      atom_batch_reflection h;
+      float_type ltr_factor;
+      bool compute_grad;
+      complex_type f_calc_;
+
+    public:
+      batched_scatterers() : kernel(0) {}
+
+      /// Whether this scatterer has nothing the kernel does not know about
+      static bool covers(scatterer_type const &sc) {
+        return !sc.anharmonic_adp && !sc.flags.grad_fp()
+          && !sc.flags.grad_fdp();
+      }
+
+      void start(hr_ht_cache<float_type> const &hr_ht, float_type d_star_sq,
+                 bool compute_grad_)
+      {
+        using scitbx::constants::two_pi_sq;
+        BOOST_STATIC_ASSERT(sizeof(h.ops)/sizeof(h.ops[0])
+                            == sgtbx::n_max_repr_rot_mx);
+        h.n_ops = static_cast<int>(hr_ht.groups.size());
+        for (int k=0; k < h.n_ops; ++k) {
+          hr_ht_group<float_type> const &g = hr_ht.groups[k];
+          scitbx::sym_mat3<float_type> const c = adptbx
+            ::debye_waller_factor_u_star_gradient_coefficients<float_type>(
+              g.hr);
+          for (int j=0; j<3; ++j) h.ops[k].hr[j] = g.hr[j];
+          h.ops[k].ht = g.ht;
+          for (int j=0; j<6; ++j) h.ops[k].u_star[j] = -two_pi_sq * c[j];
+        }
+        h.u_iso = -two_pi_sq * d_star_sq;
+        h.is_centric = hr_ht.is_centric;
+        if (h.is_centric) {
+          h.f_h_inv_t[0] = hr_ht.f_h_inv_t.real();
+          h.f_h_inv_t[1] = hr_ht.f_h_inv_t.imag();
+        }
+        ltr_factor = hr_ht.ltr_factor;
+        compute_grad = compute_grad_;
+        f_calc_ = 0;
+        isotropic.n = anisotropic.n = 0;
+      }
+
+      /// Add a scatterer and move the cursor past its gradients
+      /** ff is the form factor, f' and f'' included. Returns false if the
+          reflection has to be computed without batches, c.f. atom_batch_kernel
+       */
+      bool add(scatterer_type const &sc, complex_type const &ff,
+               complex_type *&grad_cursor)
+      {
+        bool const aniso = sc.flags.use_u_aniso();
+        batch_t &b = aniso ? anisotropic : isotropic;
+        int const i = b.n++;
+        float_type const w = ltr_factor * sc.weight_without_occupancy();
+        for (int j=0; j<3; ++j) b.atoms.site[j][i] = sc.site[j];
+        if (aniso) {
+          for (int j=0; j<6; ++j) b.atoms.u_star[j][i] = sc.u_star[j];
+        }
+        b.atoms.u_iso[i] = sc.flags.use_u_iso() ? sc.u_iso : 0;
+        b.atoms.occupancy[i] = sc.occupancy;
+        b.atoms.form_factor[0][i] = w * ff.real();
+        b.atoms.form_factor[1][i] = w * ff.imag();
+        if (compute_grad) {
+          b.scatterers[i] = &sc;
+          b.grads[i] = grad_cursor;
+          if (sc.flags.grad_site()) grad_cursor += 3;
+          if (sc.flags.use_u_iso() && sc.flags.grad_u_iso()) grad_cursor++;
+          if (aniso && sc.flags.grad_u_aniso()) grad_cursor += 6;
+          if (sc.flags.grad_occupancy()) grad_cursor++;
+        }
+        return b.n < atom_batch::capacity || flush(b, aniso);
+      }
+
+      /// Compute what is left in the batches; false as for add
+      bool finish() {
+        return flush(isotropic, false) && flush(anisotropic, true);
+      }
+
+      /// The contribution to Fc of all scatterers added, after finish
+      complex_type const &f_calc() const { return f_calc_; }
+
+    private:
+      bool flush(batch_t &b, bool aniso)
+      {
+        if (b.n == 0) return true;
+        atom_batch &a = b.atoms;
+        int const n = b.n;
+        b.n = 0;
+        // the kernel takes 4 at a time: fill up with atoms that are not there
+        int n_padded = n;
+        for (; n_padded % 4; ++n_padded) {
+          for (int j=0; j<3; ++j) a.site[j][n_padded] = 0;
+          for (int j=0; j<6; ++j) a.u_star[j][n_padded] = 0;
+          a.u_iso[n_padded] = a.occupancy[n_padded] = 0;
+          a.form_factor[0][n_padded] = a.form_factor[1][n_padded] = 0;
+        }
+        if (!kernel(h, a, n_padded, aniso, compute_grad)) return false;
+        f_calc_ += complex_type(a.f_calc[0], a.f_calc[1]);
+        if (!compute_grad) return true;
+
+        // the order is that of one_h::base_fc::compute_
+        for (int i=0; i<n; ++i) {
+          scatterer_type const &sc = *b.scatterers[i];
+          complex_type *grad = b.grads[i];
+          complex_type const grad_occ(a.grad_occ[0][i], a.grad_occ[1][i]);
+          if (sc.flags.grad_site()) {
+            for (int j=0; j<3; ++j) {
+              *grad++ = complex_type(a.grad_site[j][0][i],
+                                     a.grad_site[j][1][i]);
+            }
+          }
+          if (sc.flags.use_u_iso() && sc.flags.grad_u_iso()) {
+            *grad++ = h.u_iso * sc.occupancy * grad_occ;
+          }
+          if (aniso && sc.flags.grad_u_aniso()) {
+            for (int j=0; j<6; ++j) {
+              *grad++ = complex_type(a.grad_u_star[j][0][i],
+                                     a.grad_u_star[j][1][i]);
+            }
+          }
+          if (sc.flags.grad_occupancy()) {
+            *grad++ = grad_occ;
+          }
+        }
+        return true;
+      }
+    };
+
   } // namespace one_scatterer_one_h
 
 
@@ -1116,6 +1274,8 @@ namespace smtbx { namespace structure_factors { namespace direct {
        would come out zero under threading.
        */
       boost::shared_ptr<disp_correction_type> disp_cr;
+      /// Its kernel is null unless the caller has set one; forks inherit it
+      one_scatterer_one_h::batched_scatterers<float_type> batched;
     public:
       /** @brief The evaluation or linearisation of \f$F_c\f$
           for the given structure is to be computed.
@@ -1247,7 +1407,8 @@ namespace smtbx { namespace structure_factors { namespace direct {
                    scatterer_contribution_type const&scatter_contrib,
                    LinearisationForMillerIndex &l,
                    boost::optional<complex_type> const &f_mask,
-                   bool compute_grad)
+                   bool compute_grad,
+                   bool may_batch=true)
       {
         f_calc = 0;
         grad_f_calc_cursor = grad_f_calc.begin();
@@ -1266,8 +1427,19 @@ namespace smtbx { namespace structure_factors { namespace direct {
           l.force_fp_fdp_grad = disp_grad;
         }
 
+        bool const batching = may_batch && batched.kernel && !disp_cr
+          && scatter_contrib.is_spherical();
+        bool batches_ok = true;
+        if (batching) batched.start(l.hr_ht, l.d_star_sq, compute_grad);
+
         for (int j=0; j < scatterers.size(); ++j) {
           xray::scatterer<> const &sc = scatterers[j];
+          if (batching && batched.covers(sc)) {
+            batches_ok = batched.add(sc, scatter_contrib.get(j, h),
+                                     grad_f_calc_cursor);
+            if (!batches_ok) break;
+            continue;
+          }
           float_type const R = disp_cr ? disp_cr->R(j) : 1;
           if (scatter_contrib.is_spherical()) {
             complex_type f = scatter_contrib.get(j, h);
@@ -1328,6 +1500,13 @@ namespace smtbx { namespace structure_factors { namespace direct {
           if (sc.flags.grad_fdp()) {
             *grad_f_calc_cursor++ = R*l.grad_fdp;
           }
+        }
+        if (batching) {
+          if (!batches_ok || !batched.finish()) {
+            compute_(h, scatter_contrib, l, f_mask, compute_grad, false);
+            return;
+          }
+          f_calc += batched.f_calc();
         }
         if (f_mask) {
           f_calc += *f_mask;
@@ -1595,12 +1774,15 @@ namespace smtbx { namespace structure_factors { namespace direct {
       {}
 
       std_trigonometry_fc *raw_fork() const {
-        return new std_trigonometry_fc(this->unit_cell,
-                                    this->space_group,
-                                    this->scatterers.array(),
-                                    this->h_scatterer_contribution->raw_fork(),
-                                    true,
-                                    this->forked_disp_cr());
+        std_trigonometry_fc *result = new std_trigonometry_fc(
+          this->unit_cell,
+          this->space_group,
+          this->scatterers.array(),
+          this->h_scatterer_contribution->raw_fork(),
+          true,
+          this->forked_disp_cr());
+        result->batched.kernel = this->batched.kernel;
+        return result;
       }
     };
 
@@ -1637,12 +1819,14 @@ namespace smtbx { namespace structure_factors { namespace direct {
       {}
 
       std_trigonometry* raw_fork() const {
-        return new std_trigonometry(this->unit_cell,
+        std_trigonometry *result = new std_trigonometry(this->unit_cell,
           this->space_group,
           this->scatterers.array(),
           this->h_scatterer_contribution->raw_fork(),
           true,
           this->forked_disp_cr());
+        result->batched.kernel = this->batched.kernel;
+        return result;
       }
     };
 

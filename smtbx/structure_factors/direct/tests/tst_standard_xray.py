@@ -268,7 +268,10 @@ def run(args):
   parser = space_group_option_parser()
   parser.option('-x', '--xray_structure_pickle', default=None)
   parser.option(None, '--fixed_random_seed', default=True)
+  # the sum over atoms in batches, where the processor can do it
+  parser.option(None, '--batched', action='store_true', default=False)
   commands = parser.process(args)
+  structure_factors.batched_by_default = commands.options.batched
 
   n_directions = 2
 
