@@ -13,6 +13,28 @@ from libtbx import adopt_optional_init_args
 
 import sys
 
+def check_fixed_adp(xray_structure, parameter_map, named_proxies):
+  """ Say which atoms these restraints cannot act on, rather than stop on an
+  assertion in their linearisation: a fixed displacement parameter has no
+  column to put the restraint's gradient in.
+  """
+  scatterers = xray_structure.scatterers()
+  for name, proxies in named_proxies:
+    if proxies is None: continue
+    fixed = set()
+    for proxy in proxies:
+      for i in proxy.i_seqs:
+        ids = parameter_map[i]
+        if (ids.u_aniso if scatterers[i].flags.use_u_aniso()
+            else ids.u_iso) == -1:
+          fixed.add(scatterers[i].label)
+    if fixed:
+      raise RuntimeError(
+        "The %s restraint includes %s, whose displacement parameters are "
+        "fixed: take them out of the restraint or refine their U."
+        % (name, ", ".join(sorted(fixed))))
+
+
 class manager(object):
   bond_proxies=None
   angle_proxies=None
@@ -211,6 +233,11 @@ class manager(object):
       u_cart=u_cart,
       u_iso=xray_structure.scatterers().extract_u_iso(),
       use_u_aniso=xray_structure.use_u_aniso())
+    check_fixed_adp(xray_structure, parameter_map, (
+      ("ISOR", self.isotropic_adp_proxies),
+      ("fixed Ueq", self.fixed_u_eq_adp_proxies),
+      ("Ueq similarity", self.adp_u_eq_similarity_proxies),
+      ("ADP volume similarity", self.adp_volume_similarity_proxies)))
     for proxies in adp_proxies:
       linearise_restraints(
         xray_structure.unit_cell(), params,

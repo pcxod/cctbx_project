@@ -442,4 +442,27 @@ class reparametrisation(ext.reparametrisation):
     if self.dispersion_radial is not None and self.dispersion_radial.grad:
       for i in range(self.dispersion_radial.n_param):
         rv.add_independent_scalar()
+    mapping = getattr(self, 'mapping_to_grad_fc_all', None)
+    if mapping is not None and rv.n_parameters != len(mapping):
+      raise RuntimeError(self.flags_out_of_step())
     return rv
+
+  def flags_out_of_step(self):
+    """ Why the parameter map, which follows the refinement flags, and the
+    Jacobian, which follows the constraints, disagree in size: anything that
+    would otherwise stop the restraints' product on a bare assertion.
+    """
+    scatterers = self.structure.scatterers()
+    stuck = []
+    for i, p in enumerate(self.asu_scatterer_parameters):
+      f = scatterers[i].flags
+      if ((f.grad_site() and not p.site.is_variable)
+          or ((f.grad_u_iso() or f.grad_u_aniso()) and not p.u.is_variable)
+          or (f.grad_occupancy() and not p.occupancy.is_variable)):
+        stuck.append(scatterers[i].label)
+    if stuck:
+      return ("%s are refined but depend only on fixed parameters (a riding "
+        "H whose pivot and pivot neighbours are all fixed, for instance): "
+        "free one of those or fix them as well." % ", ".join(stuck))
+    return ("the refinement flags and the constraints disagree on the number "
+      "of parameters")
