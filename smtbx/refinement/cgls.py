@@ -565,6 +565,7 @@ class normal_matrix_problem(linearised_problem):
 
     # the restraints are already in A and b, build_up having added them, so
     # there are no extra rows to carry here
+    self.restraints_in_build = True
     self.extra_design_matrix = None
     self.extra_residuals = None
     self.extra_weights = None
@@ -754,10 +755,18 @@ def report_state(problem, ls):
   degrees_of_freedom = problem.residuals.size() - problem.n_parameters
   if degrees_of_freedom > 0:
     ls.chi_sq_data_only = weighted_residual/degrees_of_freedom
+    if getattr(problem, 'restraints_in_build', False):
+      # build_up already formed chi_sq_data_and_restraints from the same build
+      return
     restrained = weighted_residual
     if problem.extra_residuals is not None:
-      restrained += flex.sum(
+      # the weights carry the normalised objective's 1/sum w yo^2
+      restraints = flex.sum(
         problem.extra_weights*flex.pow2(problem.extra_residuals))
+      normalised = getattr(ls, 'normalised', None)
+      if normalised is None or normalised():
+        restraints *= problem.sum_w_yo_sq
+      restrained += restraints
       degrees_of_freedom += problem.extra_residuals.size()
     ls.chi_sq_data_and_restraints = restrained/degrees_of_freedom
 

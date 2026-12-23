@@ -155,9 +155,16 @@ def exercise_non_linear_ls_with_separable_scale_factor_plus_penalty():
                                                 1.1976726805790037),
       eps)
 
+    # A penalty of weight w added to the normalised objective weighs w yo^2 in
+    # the units of the data, and chi^2 is in those units
     test_bis = test_problems.polynomial_fit_with_penalty(impl)(normalised=True)
     test_bis.build_up()
-    assert approx_equal(test_bis.chi_sq(), test.chi_sq(), eps=1e-15)
+    a, b, c = test_bis.x
+    penalty = (a - b + c - 2)**2
+    assert approx_equal(
+      test_bis.chi_sq(),
+      test.chi_sq() + (test_bis.sum_w_yo_sq() - 1)*penalty/test.dof,
+      eps=1e-13)
 
     n_equations = test.n_equations
     test.build_up()

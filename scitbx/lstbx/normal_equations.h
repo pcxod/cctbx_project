@@ -786,7 +786,10 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
      */
     scalar_t chi_sq() const {
       SCITBX_ASSERT(finalised());
-      return (r_sq + 2*(reduced_ls.objective() - objective_))/dof();
+      // the restraints sit in the normalised objective: back to r_sq's scale
+      scalar_t restraints = 2*(reduced_ls.objective() - objective_);
+      if (normalised()) restraints *= yo_sq;
+      return (r_sq + restraints)/dof();
     }
 
     /// Equation accumulation is finished.
@@ -1137,7 +1140,10 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
 
     scalar_t chi_sq() const {
       SCITBX_ASSERT(finalised());
-      return (r_sq + 2*(reduced_ls.objective() - objective_))/dof();
+      // the restraints sit in the normalised objective: back to r_sq's scale
+      scalar_t restraints = 2*(reduced_ls.objective() - objective_);
+      if (normalised()) restraints *= yo_sq;
+      return (r_sq + restraints)/dof();
     }
 
     void finalise(bool objective_only=false) {
