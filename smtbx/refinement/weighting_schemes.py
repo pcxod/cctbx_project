@@ -161,8 +161,10 @@ class _():
         acc = None
         for lo in range(0, pb.size, 256):
           c_pb = pb[lo:lo+256]
-          w = 1. / ((ssq[lo:lo+256] + np.square(av * c_pb)) + bkv * c_pb)
-          wd2 = w * d2[lo:lo+256]
+          # Intel Mac, 1.24.6 spurious RuntimeWarning about div 0
+          with np.errstate(divide='ignore', invalid='ignore'):
+            w = 1. / ((ssq[lo:lo+256] + np.square(av * c_pb)) + bkv * c_pb)
+            wd2 = w * d2[lo:lo+256]
           if acc is not None:
             wd2[:, :, 0] += acc
           acc = np.cumsum(wd2, axis=2)[:, :, -1]
