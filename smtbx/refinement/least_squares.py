@@ -209,6 +209,8 @@ def crystallographic_ls_class(non_linear_ls_with_separable_scale_factor=None,
     # the normal matrix. Zero means take it from max_memory, which is the
     # budget the whole build is meant to keep to.
     normal_matrix_buffer_bytes = 0
+    # single_precision_products, a property of the BLAS 3 accumulators and so
+    # not repeated here, may be given as a keyword like the options above.
 
     @staticmethod
     def accumulator_buffer_bytes(n_parameters, max_memory_mb):
@@ -344,8 +346,10 @@ def crystallographic_ls_class(non_linear_ls_with_separable_scale_factor=None,
       ml_data = None
       if self.ml_target is not None:
         self.check_maximum_likelihood_accumulator()
-        ml_data = self.build_ml_data(f_mask_data, fc_correction, scale_factor,
-                                     f_calc=bootstrap_f_calc)
+        ml_data = self._ml_data_of_repeated_build
+        if ml_data is None:
+          ml_data = self.build_ml_data(f_mask_data, fc_correction, scale_factor,
+                                       f_calc=bootstrap_f_calc)
       # kept so log_likelihood() reports the distribution this build used, and
       # not one re-estimated afterwards from a model that has since moved
       self.ml_data_last = ml_data
@@ -364,6 +368,13 @@ def crystallographic_ls_class(non_linear_ls_with_separable_scale_factor=None,
         self.ml_crystallographic_scale = \
           self.crystallographic_scale_factor(self.fc_sq.data())
       self.weights = result.weights()
+      if not objective_only:
+        # what the rounding of the products is relative to, c.f. solve()
+        if hasattr(self, 'diagonal_at_fixed_scale'):
+          self._diagonal_of_products = self.diagonal_at_fixed_scale()
+        else: # no scale factor was eliminated
+          self._diagonal_of_products = \
+            self.normal_matrix_packed_u().matrix_packed_u_diagonal()
       self.objective_data_only = self.objective()
       self.chi_sq_data_only = self.chi_sq()
       if self.restraints_manager is not None:
@@ -401,6 +412,12 @@ def crystallographic_ls_class(non_linear_ls_with_separable_scale_factor=None,
       # no restraint happens to touch. Recorded here because build_up is the
       # only place that knows.
       self.normal_equations_are_complete = not objective_only
+      if not objective_only:
+        # for solve() to build these equations again
+        self._scale_factor_of_equations = scale_factor
+        self._ml_data_of_equations = ml_data
+        self._undamped_diagonal = \
+          self.normal_matrix_packed_u().matrix_packed_u_diagonal()
       # An override says which scale factor to weight the data with when there
       # are no fresh normal equations to take one from. There now are, so it
       # has served its purpose, and anything reading scale_factor() after this
@@ -578,6 +595,7 @@ def crystallographic_ls_class(non_linear_ls_with_separable_scale_factor=None,
     # The ml_data of the last build, so log_likelihood() can be asked for
     # afterwards; None under least squares.
     ml_data_last = None
+    _ml_data_of_repeated_build = None
 
     # The Fo^2/Fc^2 scale of the last build under a likelihood target; None
     # until one has happened. See scale_factor().
@@ -862,9 +880,59 @@ def crystallographic_ls_class(non_linear_ls_with_separable_scale_factor=None,
 
     _inverse_cache = None
 
+    # Products in single precision leave an error of a few 1e-7 of the diagonal
+    # element as the data give it, before the scale factor is eliminated and
+    # restraints are added. A pivot of the decomposition over that element is,
+    # without restraints, 1 - R^2 of the parameter on the scale factor and the
+    # parameters before it, so 1e-4 keeps the s.u. to better than a percent.
+    smallest_single_precision_pivot = 1e-4
+
+    def solve(self):
+      """ Solve the normal equations, in double precision if single was too coarse
+
+      With single_precision_products a nearly singular matrix may fail its
+      decomposition, or pass it with s.u. that mean little. The same model is
+      then built again in double, with the same weights and the same damping,
+      and the option stays off: the next cycle would only fail again. It is the
+      model as it stands: if that was shifted since the build, as it is when
+      CGLS on the normal matrix ends, Fc and R are those of the shifted one.
+      """
+      if not self.single_precision_products:
+        return super(klass, self).solve()
+      damped = self.normal_matrix_packed_u().matrix_packed_u_diagonal()
+      try:
+        super(klass, self).solve()
+        u = self.step_equations().cholesky_factor_packed_u()\
+          .matrix_packed_u_diagonal()
+        if (u*u < self.smallest_single_precision_pivot
+                  *self._diagonal_of_products).count(True) == 0:
+          return
+      except RuntimeError as e:
+        if 'cholesky.failure' not in str(e): raise
+      damping = damped - self._undamped_diagonal
+      self.single_precision_products = False
+      self.overridden_scale_factor = self._scale_factor_of_equations
+      self._ml_data_of_repeated_build = self._ml_data_of_equations
+      try:
+        self.build_up(objective_only=False)
+      finally:
+        self.overridden_scale_factor = None
+        self._ml_data_of_repeated_build = None
+      self.normal_matrix_packed_u().matrix_packed_u_diagonal_add_in_place(
+        damping)
+      super(klass, self).solve()
+
+    def save_step_equations(self):
+      return (super(klass, self).save_step_equations(),
+              self.single_precision_products)
+
     def restore_step_equations(self, saved):
       self._inverse_cache = None
-      return super(klass, self).restore_step_equations(saved)
+      equations, self.single_precision_products = saved
+      super(klass, self).restore_step_equations(equations)
+      # solve() may have replaced them since by others in double
+      self._undamped_diagonal = \
+        self.normal_matrix_packed_u().matrix_packed_u_diagonal()
 
     def covariance_matrix_and_annotations(self):
       jac_tr = self.reparametrisation.jacobian_transpose_matching_grad_fc()

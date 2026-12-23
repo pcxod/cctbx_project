@@ -92,6 +92,7 @@ namespace smtbx { namespace refinement { namespace least_squares {
     template <class NE> static fold_t *make(NE &, int) { return 0; }
     template <class NE> static void attach(NE &, fold_t &, int) {}
     template <class NE> static void finish(NE &) {}
+    template <class NE> static void same_precision(NE &, NE const &) {}
   };
 
   template <typename T>
@@ -106,6 +107,10 @@ namespace smtbx { namespace refinement { namespace least_squares {
     }
     template <class NE> static void finish(NE &ne) {
       ne.rank_1_updates().finish_shared();
+    }
+    /// the workers of a shared fold need no telling: it asks its target
+    template <class NE> static void same_precision(NE &to, NE const &from) {
+      to.set_single_precision_products(from.single_precision_products());
     }
   };
 
@@ -601,6 +606,8 @@ namespace smtbx { namespace refinement { namespace least_squares {
            * @brief A pointer to the normal equations object for local refinement.
            */
           normal_equations_ptr_t local_NE(new NormalEquations(normal_equations.n_parameters()));
+          shared_fold_of<NormalEquations>::same_precision(*local_NE,
+                                                          normal_equations);
           accumulate_reflection_chunk_omp_t job(
             *this,
             local_NE,

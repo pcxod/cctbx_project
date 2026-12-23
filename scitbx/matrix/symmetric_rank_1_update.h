@@ -9,7 +9,9 @@
 #include <scitbx/array_family/simple_io.h>
 #include <fast_linalg/lapacke.h>
 #include <algorithm>
+#include <cmath>
 #include <condition_variable>
+#include <limits>
 #include <mutex>
 #include <vector>
 
@@ -66,6 +68,13 @@ namespace scitbx { namespace matrix {
     sum_of_symmetric_rank_1_updates(int n, std::size_t=0)
     : a(n)
     {}
+
+    /// The packed update has no single precision form: the option is accepted
+    /// and ignored, as the buffer size is, and reads back false
+    //@{
+    bool single_precision_products() const { return false; }
+    void set_single_precision_products(bool) {}
+    //@}
 
     /// Per-thread scratch the OpenMP accumulation needs for the matrix
     /** This one has no way to fold rows in by itself, so the OpenMP path does
@@ -158,6 +167,97 @@ namespace scitbx { namespace matrix {
    */
   template <typename T> class rank_n_update_shared_fold;
 
+  /** @brief A chunk of rows narrowed to float, whose products are added to a
+      matrix of T.
+
+  Single precision syrk and gemm do about twice the arithmetic in the time.
+  The rows are computed in T and only narrowed here, and the sum over the
+  chunks is taken in T again, so an element of the matrix is off by what float
+  rounds within a chunk: a few 1e-7 of sqrt(A_ii A_jj), however many chunks.
+
+  Every column is scaled by the power of two which brings its largest element
+  in the chunk to between 1/2 and 1, and the products are scaled back as they
+  are added. Parameters differ by many orders of magnitude in their
+  derivatives, and data sets in their weights; unscaled, a column beyond 1e19
+  or below 1e-19 would lose its squares to the range of float. Scaling by a
+  power of two costs no digit.
+   */
+  template <typename T>
+  class single_precision_rows
+  {
+  public:
+    /// Room for this many rows: assign() then allocates nothing
+    void reserve_rows(std::size_t n_rows, int n_cols) {
+      if (rows_.size() < n_rows*n_cols) rows_.resize(n_rows*n_cols);
+      scale_.resize(n_cols);
+      unscale_.resize(n_cols);
+    }
+
+    template <typename S>
+    void assign(S const *rows, std::size_t n_rows, int n_cols) {
+      reserve_rows(n_rows, n_cols);
+      n_rows_ = static_cast<int>(n_rows);
+      std::fill(unscale_.begin(), unscale_.end(), T(0));
+      // the largest element of each column first
+      for (std::size_t i=0; i < n_rows; ++i) {
+        S const *x = rows + i*n_cols;
+        for (int j=0; j < n_cols; ++j) {
+          T const x_ij = std::abs(static_cast<T>(x[j]));
+          if (x_ij > unscale_[j]) unscale_[j] = x_ij;
+        }
+      }
+      for (int j=0; j < n_cols; ++j) {
+        int e = 0;
+        // below min() the inverse power is out of range, and the square of
+        // such an element vanishes in T as well
+        if (unscale_[j] >= std::numeric_limits<T>::min()) {
+          std::frexp(unscale_[j], &e);
+        }
+        scale_[j] = std::ldexp(T(1), -e);
+        unscale_[j] = std::ldexp(T(1), e);
+      }
+      for (std::size_t i=0; i < n_rows; ++i) {
+        S const *x = rows + i*n_cols;
+        float *y = &rows_[i*n_cols];
+        for (int j=0; j < n_cols; ++j) {
+          y[j] = static_cast<float>(scale_[j]*x[j]);
+        }
+      }
+    }
+
+    /// Room for the largest (r1 - r0)(n_cols - r0) of add_products to come
+    void reserve_products(std::size_t size) {
+      if (products_.size() < size) products_.resize(size);
+    }
+
+    /// Add rows r0 to r1 of the upper triangle of the products to those of c,
+    /// which is square and row major
+    void add_products(int r0, int r1, T *c) {
+      using namespace fast_linalg;
+      int const n = static_cast<int>(unscale_.size()), width = n - r0;
+      reserve_products(std::size_t(r1 - r0)*width);
+      float const *a = &rows_[0];
+      syrk(101, 121, 112, r1 - r0, n_rows_, 1.f, a + r0, n,
+           0.f, &products_[0], width);
+      if (r1 < n) {
+        gemm(101, 112, 111, r1 - r0, n - r1, n_rows_, 1.f, a + r0, n,
+             a + r1, n, 0.f, &products_[r1 - r0], width);
+      }
+      for (int i=r0; i < r1; ++i) {
+        T *c_i = c + std::size_t(i)*n + r0;
+        float const *p = &products_[std::size_t(i - r0)*width];
+        T const *u = &unscale_[r0];
+        T const u_i = unscale_[i];
+        for (int j=i - r0; j < width; ++j) c_i[j] += p[j]*u_i*u[j];
+      }
+    }
+
+  private:
+    std::vector<float> rows_, products_;
+    std::vector<T> scale_, unscale_;
+    int n_rows_;
+  };
+
   template <typename T>
   class rank_n_update
   {
@@ -204,7 +304,7 @@ namespace scitbx { namespace matrix {
     one of an objective-only build, which has no rows. See square().
      */
     rank_n_update(int n, std::size_t buffer_bytes=0)
-    : cols(n), shared_(0), worker_(-1)
+    : cols(n), single_precision_products_(false), shared_(0), worker_(-1)
     {
       if (buffer_bytes == 0) {
         buffer_bytes = default_buffer_bytes();
@@ -240,6 +340,15 @@ namespace scitbx { namespace matrix {
     void finish_shared();
 
     int n_cols() const { return cols; }
+
+    /// Whether syrk and gemm run in single precision, their results being
+    /// added up in T all the same: see single_precision_rows
+    //@{
+    bool single_precision_products() const { return single_precision_products_; }
+    void set_single_precision_products(bool on) {
+      single_precision_products_ = on;
+    }
+    //@}
 
     /// The matrix a shared fold accumulates into: zeroed, and counted as
     /// folded, since the fold adds to it rather than overwriting it
@@ -429,9 +538,11 @@ namespace scitbx { namespace matrix {
         return;
       }
       std::size_t want = std::max(need, 2*a.size());
-      want = std::min(want, chunk_rows*std::size_t(cols));
-      a.resize(std::max(want, need));
+      want = std::max(std::min(want, chunk_rows*std::size_t(cols)), need);
+      reserve_shared(want/cols);
+      a.resize(want);
     }
+    void reserve_shared(std::size_t n_rows);
 
     /// aaT = A^T A for the first chunk, += it for the rest
     /** The buffer holds the rows of A, so row-major n_rows x cols, and
@@ -449,6 +560,14 @@ namespace scitbx { namespace matrix {
      */
     void update(T const *rows, std::size_t n_rows) {
       using namespace fast_linalg;
+      if (single_precision_products_) {
+        if (!folded) std::fill_n(square(), std::size_t(cols)*cols, T(0));
+        single_precision_rows<T> narrowed;
+        narrowed.assign(rows, n_rows, cols);
+        narrowed.add_products(0, cols, square());
+        folded = true;
+        return;
+      }
       syrk(cblas_row_major(), cblas_upper(), cblas_trans(),
            cols, static_cast<int>(n_rows),
            1.0, rows, cols, folded ? 1.0 : 0.0, square(), cols);
@@ -465,6 +584,7 @@ namespace scitbx { namespace matrix {
     std::size_t chunk_rows, n_pending_;
     /// whether anything has been folded into aaT_rfp since the last reset
     bool folded;
+    bool single_precision_products_;
     /// the shared fold this worker deposits into, if attached, and its index
     rank_n_update_shared_fold<T> *shared_;
     int worker_;
@@ -500,15 +620,20 @@ namespace scitbx { namespace matrix {
   public:
     rank_n_update_shared_fold(rank_n_update<T> &target, int n_workers)
       : target_(target), n_workers_(n_workers), cols_(target.n_cols()),
-        deposits_(n_workers, 0), done_(n_workers, false)
+        deposits_(n_workers, 0), done_(n_workers, false),
+        narrowed_(target.single_precision_products() ? n_workers : 0)
     {
       target_.prepare_shared();
       // rows of equal work: row i of the upper triangle has n - i elements
       int const n = cols_;
       // about four tiles a worker (at least 8), so a worker finding a tile
       // busy has others to fold into; none thinner than 32 rows, below which
-      // a syrk/gemm call costs more in overhead than it does work
-      int const n_tiles = std::max(1, std::min(n/32, std::max(8, 4*n_workers)));
+      // a syrk/gemm call costs more in overhead than it does work. Half as
+      // many in single precision, where packing the thin side of a tile weighs
+      // twice as much against the arithmetic
+      int const per_worker = narrowed_.empty() ? 4 : 2;
+      int const n_tiles = std::max(1,
+        std::min(n/32, std::max(8, per_worker*n_workers)));
       double const total = 0.5*double(n)*(n + 1);
       tile_start_.push_back(0);
       double acc = 0;
@@ -522,9 +647,28 @@ namespace scitbx { namespace matrix {
       }
       tile_start_.push_back(n);
       tile_next_.assign(tile_start_.size() - 1, 0);
+      std::size_t largest = 0;
+      for (std::size_t t = 0; t + 1 < tile_start_.size(); t++) {
+        largest = std::max(largest, std::size_t(tile_start_[t + 1]
+          - tile_start_[t])*(n - tile_start_[t]));
+      }
+      for (std::size_t w = 0; w < narrowed_.size(); w++) {
+        narrowed_[w].reserve_products(largest);
+      }
+    }
+
+    /// Room for the largest deposit of this worker to come
+    /** Allocated as its buffer grows, where a want of memory is an error like
+        any other. The last deposit is made on the way out of the thread, after
+        an error too, and must not throw; nor may one which has its place, for
+        which the others would wait.
+     */
+    void reserve(int worker, std::size_t n_rows) {
+      if (!narrowed_.empty()) narrowed_[worker].reserve_rows(n_rows, cols_);
     }
 
     void deposit(int worker, T const *rows, std::size_t n_rows) {
+      if (!narrowed_.empty()) narrowed_[worker].assign(rows, n_rows, cols_);
       long long place;
       {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -535,7 +679,11 @@ namespace scitbx { namespace matrix {
           std::unique_lock<std::mutex> lock(mutex_);
           released_.wait(lock, [&] { return next_place(t) == place; });
         }
-        fold_tile(t, rows, n_rows);
+        if (narrowed_.empty()) fold_tile(t, rows, n_rows);
+        else {
+          narrowed_[worker].add_products(tile_start_[t], tile_start_[t + 1],
+                                         target_.shared_matrix());
+        }
         {
           std::unique_lock<std::mutex> lock(mutex_);
           tile_next_[t] = place + 1;
@@ -586,9 +734,16 @@ namespace scitbx { namespace matrix {
     std::vector<bool> done_;
     std::vector<int> tile_start_;
     std::vector<long long> tile_next_;
+    /// one per worker for products in single precision, otherwise none
+    std::vector<single_precision_rows<T> > narrowed_;
     std::mutex mutex_;
     std::condition_variable released_;
   };
+
+  template <typename T>
+  void rank_n_update<T>::reserve_shared(std::size_t n_rows) {
+    if (shared_ != 0) shared_->reserve(worker_, n_rows);
+  }
 
   template <typename T>
   void rank_n_update<T>::flush_shared() {

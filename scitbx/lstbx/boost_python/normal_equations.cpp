@@ -143,6 +143,9 @@ namespace boost_python {
         .add_property("n_parameters", &wt::n_parameters)
         .add_property("n_equations", &wt::n_equations)
         .add_property("dof", &wt::dof)
+        .add_property("single_precision_products",
+                      &wt::single_precision_products,
+                      &wt::set_single_precision_products)
         .def("add_residual",
              &wt::add_residual,
              (arg("y_calc"), arg("y_obs"), arg("weight")))
@@ -160,6 +163,7 @@ namespace boost_python {
            source of confusion (e.g. hasattr does not work correctly for those).
          */
         .def("optimal_scale_factor", &wt::optimal_scale_factor)
+        .def("diagonal_at_fixed_scale", &wt::diagonal_at_fixed_scale)
         .def("sum_w_yo_sq", &wt::sum_w_yo_sq)
         .def("objective", &wt::objective)
         .def("chi_sq", &wt::chi_sq)
@@ -195,6 +199,9 @@ namespace boost_python {
         .add_property("n_parameters", &wt::n_parameters)
         .add_property("n_equations", &wt::n_equations)
         .add_property("dof", &wt::dof)
+        .add_property("single_precision_products",
+                      &wt::single_precision_products,
+                      &wt::set_single_precision_products)
         .def("set_scale_factor", &wt::set_scale_factor, arg("k"))
         .def("add_residual",
              &wt::add_residual,

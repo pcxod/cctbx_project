@@ -163,6 +163,51 @@ def exercise_non_linear_ls_with_separable_scale_factor_plus_penalty():
     test.build_up()
     assert test.n_equations == n_equations
 
+def exercise_single_precision_products():
+  """ Products in single precision, summed in double, whatever the scales.
+
+  The rows are folded in several chunks, and the columns and the weights are
+  given scales whose squares float cannot hold: it is the scaling of the
+  columns inside the accumulator which has to make that no matter.
+  """
+  if len(non_linear_ls_with_separable_scale_factor__impls) == 1: return
+  packed, buffered = non_linear_ls_with_separable_scale_factor__impls
+  n, m = 70, 500
+  eqs = packed(n_parameters=n)
+  eqs.single_precision_products = True
+  assert not eqs.single_precision_products # it has none, and says so
+  rnd = flex.mersenne_twister(seed=0)
+  rows = [rnd.random_double(size=n) - 0.4 for i in range(m)]
+  yc, yo, w = [rnd.random_double(size=m) + 0.5 for i in range(3)]
+
+  def build(single, scales, weight):
+    # the smallest chunk there is, 64 rows
+    eqs = buffered(n_parameters=n, normalised=False,
+                   accumulator_buffer_bytes=1)
+    assert not eqs.single_precision_products
+    eqs.single_precision_products = single
+    for i in range(m):
+      eqs.add_equation(y_calc=yc[i], grad_y_calc=rows[i]*scales,
+                       y_obs=yo[i], weight=w[i]*weight)
+    eqs.finalise()
+    a = eqs.step_equations().normal_matrix_packed_u().deep_copy()
+    b = eqs.step_equations().right_hand_side().deep_copy()
+    d = 1/flex.sqrt(a.matrix_packed_u_diagonal())
+    a *= d.matrix_outer_product(d).matrix_symmetric_as_packed_u()
+    return a, b, eqs.objective()
+
+  one = flex.double(n, 1)
+  spread = flex.double([10.**(30*(-1)**j*(j % 3)) for j in range(n)])
+  errors = []
+  for scales, weight in ((one, 1), (spread, 1), (one, 1e-50), (one, 1e50)):
+    a_s, b_s, objective_s = build(True, scales, weight)
+    a_d, b_d, objective_d = build(False, scales, weight)
+    assert objective_s == objective_d
+    assert b_s.all_eq(b_d)
+    errors.append(flex.max(flex.abs(a_s - a_d)))
+    assert 1e-12 < errors[-1] < 1e-6, (errors, weight)
+  print("Single precision products: normal matrix agrees to %.1e" % max(errors))
+
 def exercise_levenberg_marquardt(non_linear_ls, plot=False):
   non_linear_ls.restart()
   iterations = normal_eqns_solving.levenberg_marquardt_iterations(
@@ -190,6 +235,7 @@ def run():
   exercise_linear_normal_equations()
   exercise_non_linear_ls_with_separable_scale_factor()
   exercise_non_linear_ls_with_separable_scale_factor_plus_penalty()
+  exercise_single_precision_products()
   print('OK')
 
 if __name__ == '__main__':

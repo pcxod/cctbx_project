@@ -548,6 +548,26 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
     /// Whether the L.S. target is normalised by \f$ \sum w y_o^2 \f$ or not
     bool normalised() const { return normalised_; }
 
+    /// Whether the products summed into the normal matrix are taken in single
+    /// precision; the sum, and everything else here, is in scalar_t either way
+    /** Off unless asked for. About twice as fast on a large problem, for an
+        error of a few 1e-7 of sqrt(A_ii A_jj) in the matrix, A as it is before
+        the scale factor is eliminated, and none in the right hand side: the
+        step and the standard uncertainties move in their last digits, the
+        minimum does not. A matrix as close to singular as
+        that error fails its Cholesky decomposition; whoever built it can then
+        switch this off, build again and solve. The packed accumulator has no
+        such products and ignores it.
+     */
+    //@{
+    bool single_precision_products() const {
+      return grad_yc_dot_grad_yc.single_precision_products();
+    }
+    void set_single_precision_products(bool on) {
+      grad_yc_dot_grad_yc.set_single_precision_products(on);
+    }
+    //@}
+
     void add_residual(scalar_t yc, scalar_t yo, scalar_t w) {
       n_data++;
       yo_sq += w * yo * yo;
@@ -797,9 +817,13 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
         grad_k_star[i] = inv_yc_sq*(r_dot_grad_yc_i - k_star*yc_dot_grad_yc[i]);
         b[i] = k_star*r_dot_grad_yc_i + grad_k_star[i]*r_dot_yc;
       }
+      diagonal_at_fixed_scale_ = af::shared<scalar_t>(n_params);
       scalar_t *pa = a.begin();
       for (int i=0; i<n_params; ++i) for (int j=i; j<n_params; ++j) {
         scalar_t a_ij = *pa;
+        if (i == j) {
+          diagonal_at_fixed_scale_[i] = k_star_sq*a_ij/(normalised() ? yo_sq : 1);
+        }
         a_ij = k_star_sq*a_ij
              + k_star*(  yc_dot_grad_yc[i]*grad_k_star[j]
                        + yc_dot_grad_yc[j]*grad_k_star[i])
@@ -810,6 +834,15 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
         a /= yo_sq;
         b /= yo_sq;
       }
+    }
+
+    /// The diagonal the normal matrix had before the scale factor was eliminated
+    /** At the last finalise() that was not for the objective only. It tells how
+        much of a diagonal element was cancelled by the elimination, and so how
+        much of the rounding error of the sum is left in it.
+     */
+    af::shared<scalar_t> diagonal_at_fixed_scale() const {
+      return diagonal_at_fixed_scale_;
     }
 
     /// Whether finalise has been called.
@@ -862,6 +895,7 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
     symmetric_matrix_owning_ref_t a; // normal matrix stored
                                      // as packed upper diagonal
     vector_owning_ref_t yo_dot_grad_yc, yc_dot_grad_yc, grad_k_star;
+    af::shared<scalar_t> diagonal_at_fixed_scale_;
     bool finalised_;
     non_linear_ls<scalar_t> reduced_ls;
   };
@@ -918,6 +952,16 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
     std::size_t dof() const { return n_equations() - n_parameters(); }
 
     bool normalised() const { return normalised_; }
+
+    /// as in non_linear_ls_with_separable_scale_factor
+    //@{
+    bool single_precision_products() const {
+      return grad_yc_dot_grad_yc.single_precision_products();
+    }
+    void set_single_precision_products(bool on) {
+      grad_yc_dot_grad_yc.set_single_precision_products(on);
+    }
+    //@}
 
     /// The scale factor this works at. Set it before finalise().
     void set_scale_factor(scalar_t k) {
