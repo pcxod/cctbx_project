@@ -198,9 +198,13 @@ namespace scitbx { namespace matrix {
     are. Sizing it up front cost every one of them n(n+1)/2 doubles it would
     never look at, and on a large structure that is tens of megabytes a thread and
     a substantial fraction of a gigabyte across a build.
+
+    Neither is aaT, the square the rows are folded into, and for the same reason:
+    a worker attached to a shared fold never folds into one of its own, nor does
+    one of an objective-only build, which has no rows. See square().
      */
     rank_n_update(int n, std::size_t buffer_bytes=0)
-    : aaT(std::size_t(n)*n, T(0)), cols(n), shared_(0), worker_(-1)
+    : cols(n), shared_(0), worker_(-1)
     {
       if (buffer_bytes == 0) {
         buffer_bytes = default_buffer_bytes();
@@ -241,12 +245,7 @@ namespace scitbx { namespace matrix {
     /// folded, since the fold adds to it rather than overwriting it
     void prepare_shared() {
       SCITBX_ASSERT(shared_ == 0 && n_pending_ == 0);
-      if (aaT.size() != std::size_t(cols)*cols) {
-        aaT = af::shared<T>(std::size_t(cols)*cols, T(0));
-      }
-      else {
-        std::fill(aaT.begin(), aaT.end(), T(0));
-      }
+      std::fill_n(square(), std::size_t(cols)*cols, T(0));
       folded = true;
     }
     T *shared_matrix() { return &aaT[0]; }
@@ -320,7 +319,7 @@ namespace scitbx { namespace matrix {
           }
         }
         else {
-          std::copy(u.aaT.begin(), u.aaT.end(), aaT.begin());
+          std::copy(u.aaT.begin(), u.aaT.end(), square());
           folded = true;
         }
       }
@@ -362,20 +361,20 @@ namespace scitbx { namespace matrix {
         return;
       }
       flush();
-      if (!folded) {
-        // no rows at all: the result is the zero matrix, and nothing has
-        // written the upper triangle for the copy below to read
-        std::fill(aaT.begin(), aaT.end(), T(0));
-        folded = true;
-      }
       // sized on first use rather than at construction: see the constructor
       if (aaT_packed.accessor().n_rows() != std::size_t(cols)) {
         aaT_packed = af::versa<T, af::packed_u_accessor>(cols);
       }
+      if (!folded) {
+        // no rows at all: the result is the zero matrix, and nothing has
+        // written the upper triangle for the copy below to read
+        std::fill(aaT_packed.begin(), aaT_packed.end(), T(0));
+        return;
+      }
       /* The upper triangle of a row-major square, read row by row, is the order
          packed_u stores it in, so this is one sequential pass and no
          arithmetic -- nothing here can lose a digit. The lower triangle syrk
-         leaves untouched is never read; it is zero from construction so that
+         leaves untouched is never read; it is zero from allocation so that
          operator+= may add the whole array without meeting whatever would
          otherwise be there.
        */
@@ -408,6 +407,14 @@ namespace scitbx { namespace matrix {
       n_pending_ = 0;
     }
     void flush_shared();
+
+    /// aaT, allocated and zeroed by the first thing to be folded into it
+    T *square() {
+      if (aaT.size() != std::size_t(cols)*cols) {
+        aaT = af::shared<T>(std::size_t(cols)*cols, T(0));
+      }
+      return aaT.begin();
+    }
 
     /// Make sure the buffer holds n rows, growing it geometrically if not
     /** Doubling, and never past one chunk, so that filling a chunk costs a
@@ -444,14 +451,14 @@ namespace scitbx { namespace matrix {
       using namespace fast_linalg;
       syrk(cblas_row_major(), cblas_upper(), cblas_trans(),
            cols, static_cast<int>(n_rows),
-           1.0, rows, cols, folded ? 1.0 : 0.0, &aaT[0], cols);
+           1.0, rows, cols, folded ? 1.0 : 0.0, square(), cols);
       folded = true;
     }
 
     /// the rows of A not yet folded in; its size is capacity, n_pending_ is use
     af::shared<T> a;
     /// cols x cols, row major; syrk writes its upper triangle, the lower stays
-    /// zero from construction
+    /// zero from allocation; empty until something is folded in, see square()
     af::shared<T> aaT;
     af::versa<T, af::packed_u_accessor> aaT_packed;
     int cols;

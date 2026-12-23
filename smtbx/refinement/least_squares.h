@@ -746,10 +746,13 @@ namespace smtbx { namespace refinement { namespace least_squares {
           : worker_cap;
         /* one matrix for all the workers where the accumulator allows it (see
            matrix::rank_n_update_shared_fold); each worker folds its own tiles,
-           so one BLAS thread apiece for the duration of the build
+           so one BLAS thread apiece for the duration of the build. An
+           objective-only build has no rows to fold, and a fold would clear
+           the matrix for nothing.
          */
         boost::scoped_ptr<typename shared_fold_t::fold_t> shared_fold(
-          shared_fold_t::make(normal_equations, thread_count));
+          objective_only ? 0
+                         : shared_fold_t::make(normal_equations, thread_count));
         blas_threads_scope blas_threads(shared_fold_t::available ? 1 : 0);
         for(int thread_idx=0; thread_idx<thread_count; thread_idx++) {
           normal_equations_ptr_t chunk_normal_equations(

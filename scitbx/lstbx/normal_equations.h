@@ -528,7 +528,7 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
         yc_dot_grad_yc(n_parameters),
         grad_k_star(n_parameters),
         finalised_(false),
-        reduced_ls(n_parameters)
+        reduced_ls(0) // finalise() makes it, and no worker of a build gets there
     {}
 
     /// Number of unknown parameters, not including the overall scale factor
@@ -638,9 +638,9 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
 
     /// What a threaded build charges one more per-thread copy against its budget
     /** n^2 elements whichever accumulator, the figure the smtbx builder's
-        budget was set against. A copy really holds the accumulator (packed
-        n(n+1)/2 or full n^2) plus the packed reduced_ls; charging that would
-        move the Gauss-Newton thread count wherever the budget binds.
+        budget was set against. A packed copy really holds n(n+1)/2; charging
+        that would move the Gauss-Newton thread count wherever the budget
+        binds.
      */
     static std::size_t per_thread_bytes(int n_parameters) {
       return std::size_t(n_parameters)*n_parameters*sizeof(scalar_t);
@@ -906,7 +906,7 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
         yo_dot_grad_yc(n_parameters),
         yc_dot_grad_yc(n_parameters),
         finalised_(false),
-        reduced_ls(n_parameters)
+        reduced_ls(0) // finalise() makes it, and no worker of a build gets there
     {}
 
     int n_parameters() const { return n_params; }
