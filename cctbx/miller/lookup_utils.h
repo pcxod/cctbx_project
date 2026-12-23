@@ -115,12 +115,22 @@ namespace lookup_utils{
     long
     find_hkl( cctbx::miller::index<> const& target_hkl) const
     {
+      cctbx::miller::index_table_layout_adaptor asu_target_hkl;
+      return find_hkl(target_hkl, asu_target_hkl);
+    }
+
+    /* asu_target_hkl returns how target_hkl was moved to the ASU: the position
+       alone is enough for an intensity, but not for a phase.
+     */
+    long
+    find_hkl( cctbx::miller::index<> const& target_hkl,
+              cctbx::miller::index_table_layout_adaptor& asu_target_hkl) const
+    {
       long hkl_location;
       // move the index to the ASU
       cctbx::miller::asym_index asumap(space_group_,
                                        asu_choice_,
                                        target_hkl);
-      cctbx::miller::index_table_layout_adaptor asu_target_hkl;
       asu_target_hkl = asumap.one_column(anomalous_flag_);
       lookup_map_type::const_iterator
         l = hkl_lookup_.find( asu_target_hkl.h() );

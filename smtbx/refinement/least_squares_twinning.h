@@ -29,6 +29,7 @@ namespace smtbx {
           af::const_ref<miller::index<> > const& indices,
           af::const_ref<complex_type> const& f_mask)
           : f_mask(f_mask),
+            indices(indices.begin(), indices.end()),
             anomalous_flag(anomalous_flag)
         {
           mi_lookup = miller::lookup_utils::lookup_tensor<FloatType>(
@@ -43,19 +44,18 @@ namespace smtbx {
            solvent to that component rather than stopping the refinement.
          */
         complex_type find(miller::index<> const& h) const {
-          long index = mi_lookup.find_hkl(h);
+          miller::index_table_layout_adaptor asu_h;
+          long index = mi_lookup.find_hkl(h, asu_h);
           if (index < 0 && anomalous_flag) {
-            index = mi_lookup.find_hkl(-h);
+            index = mi_lookup.find_hkl(-h, asu_h);
             if (index >= 0) {
-              SMTBX_ASSERT(index < f_mask.size())(h.as_string());
-              return std::conj(f_mask[index]);
+              return std::conj(value_at(index, -h, asu_h));
             }
           }
           if (index < 0) {
             return complex_type(0);
           }
-          SMTBX_ASSERT(index < f_mask.size())(h.as_string());
-          return f_mask[index];
+          return value_at(index, h, asu_h);
         }
 
         int size() const {
@@ -67,7 +67,24 @@ namespace smtbx {
         }
 
       private:
+        /* The entry found may be a symmetry equivalent or the Friedel mate of
+           h. The intensity is the same, the phase is not: a screw axis or a
+           glide plane shifts it and Friedel's law changes its sign.
+         */
+        complex_type value_at(long index, miller::index<> const& h,
+          miller::index_table_layout_adaptor const& asu_h) const
+        {
+          SMTBX_ASSERT(index < f_mask.size())(h.as_string());
+          if (indices[index] == h) {
+            return f_mask[index];
+          }
+          miller::index_table_layout_adaptor asu_stored;
+          mi_lookup.find_hkl(indices[index], asu_stored);
+          return asu_h.complex_in(asu_stored.complex_eq(f_mask[index]));
+        }
+
         af::const_ref<complex_type> f_mask;
+        af::shared<miller::index<> > indices;
         bool anomalous_flag = false;
         miller::lookup_utils::lookup_tensor<FloatType> mi_lookup;
       };
