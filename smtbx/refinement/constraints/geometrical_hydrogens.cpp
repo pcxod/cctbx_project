@@ -153,10 +153,12 @@ namespace smtbx { namespace refinement { namespace constraints {
     grad[0] = (ij*ca - kj)*oos/ij_l;  // d(angle)/d(left)
     grad[2] = (kj*ca - ij)*oos/kj_l;  // d(angle)/d(right)
     grad[1] = -(grad[0] + grad[2]);   // d(angle)/d(center)
+    // a gradient, so the transpose of the orthogonalisation; and chained
+    // through the sites' own columns, which need not be independent
     for (int i=0; i < 3; i++)  {
-      frac_t grad_f = unit_cell.fractionalize(grad[i]);
+      frac_t grad_f = unit_cell.fractionalize_gradient(grad[i]);
       for (int j=0; j < 3; j++) {
-        jt(sites[i]->index()+j, index()) = grad_f[j];
+        jt.col(index()) += grad_f[j]*jt.col(sites[i]->index() + j);
       }
     }
   }
@@ -229,21 +231,19 @@ namespace smtbx { namespace refinement { namespace constraints {
       }
     }
     else if (is_angle_param) {
-      /*
-      d(cos(theta/2))/d(phi) = d(cos(theta/2)/d(theta)*d(theta)/d(phi) =
-        sin(theta/2)*theta_to_phi_const*sin(phi)
-      d(sin(theta/2))/d(phi) = d(sin(theta/2)/d(theta)*d(theta)/d(phi) =
-        cos(theta/2)*theta_to_phi_const*cos(phi)
+      /* theta/2 = 0.9678 + k cos(phi), so d(theta/2)/d(phi) = -k sin(phi):
+      d(cos(theta/2))/d(phi) = k sin(theta/2) sin(phi)
+      d(sin(theta/2))/d(phi) = -k cos(theta/2) sin(phi)
+      and H moves with phi through its own column, phi being a function of
+      the three sites
       */
       double sin_phi = std::sqrt(1-cos_phi*cos_phi),
-        k = l*theta_to_phi_const/2;
-      af::tiny<cart_t, 2> grad_c(
-        k*(s*sin_phi*e0 + c*cos_phi*e1),
-        k*(s*sin_phi*e0 - c*cos_phi*e1));
+        k = l*theta_to_phi_const*sin_phi;
+      af::tiny<cart_t, 2> grad_c(k*(s*e0 - c*e1), k*(s*e0 + c*e1));
       for (int i=0; i < 2; i++) {
         frac_t grad_f = unit_cell.fractionalize(grad_c[i]);
         for (int j=0; j < 3; j++)  {
-          jt(j_h[i]+j, h_c_h->index()) = grad_f[j];
+          jt.col(j_h[i] + j) += grad_f[j]*jt.col(h_c_h->index());
         }
       }
     }

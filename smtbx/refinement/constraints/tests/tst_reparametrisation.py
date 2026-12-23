@@ -476,7 +476,78 @@ def exercise_affine_occupancy_parameter():
                      ])
   assert sparse.approx_equal(tolerance=1e-15)(r.jacobian_transpose, jt0)
 
+def exercise_secondary_xh2_shelxl_angle():
+  """ The H-C-H angle follows X-C-Y as in ShelXL: theta/2 = 0.9678 +
+  0.0698 cos(phi). Riding aside, H then moves with X, C and Y through phi,
+  which this compares against finite differences of phi and of the formula.
+  An oblique cell, so that a gradient taken for a displacement shows.
+  """
+  uc = uctbx.unit_cell((5, 6, 7, 80, 100, 110))
+  c = xray.scatterer('C', site=(0.2, 0.3, 0.4))
+  x = xray.scatterer('N', site=(0.45, 0.32, 0.38))
+  y = xray.scatterer('O', site=(0.18, 0.55, 0.43))
+  h0, h1 = xray.scatterer('H0'), xray.scatterer('H1')
+  for sc in (c, x, y): sc.flags.set_grad_site(True)
+  r = constraints.ext.reparametrisation(uc)
+  xc, xx, xy = [r.add(constraints.independent_site_parameter, sc)
+                for sc in (c, x, y)]
+  l = r.add(constraints.independent_scalar_parameter, value=0.97,
+            variable=False)
+  phi = r.add(constraints.angle_parameter, left=xx, center=xc, right=xy,
+              value=0)
+  xh = r.add(constraints.secondary_xh2_sites, pivot=xc, pivot_neighbour_0=xx,
+             pivot_neighbour_1=xy, length=l, h_c_h_angle=phi,
+             hydrogen_0=h0, hydrogen_1=h1)
+  r.finalise()
+  r.linearise()
+  r.store()
+  jt = r.jacobian_transpose
+  _ = mat.col
+  o = mat.sqr(uc.orthogonalization_matrix())
+  f = mat.sqr(uc.fractionalization_matrix())
+  def angle():
+    r.linearise()
+    return phi.value
+  # d(phi)/d(x_frac) of each site, through the parameters, which keep their
+  # own copy of the site
+  eta = 1e-6
+  dphi = {}
+  for sc, p in ((c, xc), (x, xx), (y, xy)):
+    g = []
+    for i in range(3):
+      x0 = tuple(p.value)
+      s = list(x0); s[i] += eta; p.value = tuple(s); a_p = angle()
+      s[i] -= 2*eta; p.value = tuple(s); a_m = angle()
+      p.value = x0
+      g.append((a_p - a_m)/(2*eta))
+    dphi[p.index] = g
+  r.linearise()
+  r.store()
+  # d(x_h)/d(phi) at a fixed frame, from the formula itself
+  pc, px, py = [o*_(sc.site) for sc in (c, x, y)]
+  u0, u1 = (pc - px).normalize(), (pc - py).normalize()
+  e0 = (u1 + u0).normalize()
+  e1 = (u1 - u0).normalize().cross(e0)
+  def h_sites(p):
+    import math
+    t = 0.9678 + 0.0698*math.cos(p)
+    return [pc + 0.97*(math.cos(t)*e0 + k*math.sin(t)*e1) for k in (1, -1)]
+  p0 = u0.angle(u1)
+  assert approx_equal(p0, phi.value, 1e-12)
+  hp, hm = h_sites(p0 + eta), h_sites(p0 - eta)
+  for k, j_h in enumerate((xh.index, xh.index + 3)):
+    assert approx_equal(o*_((h0, h1)[k].site), h_sites(p0)[k], 1e-12)
+    dh = f*((hp[k] - hm[k])/(2*eta))
+    for p in (xc, xx, xy):
+      for i in range(3):
+        riding = 1. if p.index == xc.index else 0.
+        for j in range(3):
+          expected = dh[j]*dphi[p.index][i] + (riding if i == j else 0.)
+          assert approx_equal(jt[p.index + i, j_h + j], expected, 1e-6), \
+            (k, p.index, i, j)
+
 def exercise(verbose):
+  exercise_secondary_xh2_shelxl_angle()
   exercise_affine_occupancy_parameter()
   exercise_u_iso_proportional_to_pivot_u_eq()
   exercise_u_iso_proportional_to_pivot_u_iso()
