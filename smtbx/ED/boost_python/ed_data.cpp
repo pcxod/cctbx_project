@@ -280,6 +280,7 @@ namespace boost_python {
         .add_property("Fcs_kin", make_getter(&wt::Fcs_kin, rbv))
         .add_property("Fcs_abs", make_getter(&wt::Fcs_abs, rbv))
         .add_property("U0_abs", make_getter(&wt::U0_abs, rbv))
+        .add_property("absorption", &wt::get_absorption)
         ;
     }
 

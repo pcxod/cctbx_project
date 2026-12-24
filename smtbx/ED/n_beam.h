@@ -186,6 +186,11 @@ namespace smtbx { namespace ED
       U0_abs = F000_abs * Fc2Ug;
     }
 
+    // the treatment in force: 0 also when no potential was given
+    int get_absorption() const {
+      return Fcs_abs.empty() ? 0 : params.getAbsorption();
+    }
+
     af::shared<size_t> fetch_selection(const miller::index<>& h, const mat3_t& RM) const {
       af::shared<size_t> selection;
       FloatType da0 = std::abs(beam_groups[0].geometry->get_diffraction_angle(h, K));

@@ -24,8 +24,9 @@ from cctbx import crystal, miller, xray
 from cctbx.array_family import flex
 from scitbx import matrix
 import smtbx_ed_data_ext as ext
-from smtbx.ED.absorption import (absorptive_form_factor,
-  absorptive_structure_factors, relativistic_gamma)
+from smtbx.ED.absorption import absorptive_form_factor
+from smtbx.ED.absorption import absorptive_structure_factors
+from smtbx.ED.absorption import relativistic_gamma
 
 LAMBDA = 0.025079   # 200 keV
 THICK = 500.0       # A
