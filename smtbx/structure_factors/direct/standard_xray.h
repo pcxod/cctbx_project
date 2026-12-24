@@ -155,7 +155,7 @@ namespace smtbx { namespace structure_factors { namespace direct {
           this->grad_site = grad_site_type(0, 0, 0);
           this->grad_u_star = grad_u_star_type(0, 0, 0, 0, 0, 0);
           if (scatterer.is_anharmonic_adp()) {
-            this->grad_anharmonic_adp.resize(scatterer.anharmonic_adp->param_count());
+            this->grad_anharmonic_adp = af::shared<complex_type>(scatterer.anharmonic_adp->param_count());
           }
           this->grad_fp = 0;
           this->grad_fdp = 0;

@@ -449,6 +449,50 @@ def exercise_a_path_outside_the_ansi_code_page_opens(directory):
     assert contribution.scatterers_not_in_table().size() == 0, name
 
 
+def exercise_anharmonic_gradients_of_several_atoms(file_name):
+  """ Gram-Charlier gradients on the table path against finite differences,
+  with three anharmonic atoms: the gradient buffer used to carry the previous
+  atom's sums into the next one, which a single anharmonic atom cannot show.
+  """
+  from cctbx import miller
+  from cctbx.anharmonic import gram_charlier
+  xs = smtbx.development.random_xray_structure(
+    sgtbx.space_group_info('P21/c'), elements=['C'] * 4 + ['O'] * 2,
+    u_iso=0.03, random_u_iso=False)
+  xs.convert_to_anisotropic()
+  for i, sc in enumerate(xs.scatterers()):
+    sc.flags.set_grad_site(True)
+    sc.flags.set_grad_u_aniso(True)
+    if i < 3:
+      sc.anharmonic_adp = gram_charlier(
+        flex.double([random.uniform(-2e-5, 2e-5) for j in range(10)]))
+  structure_factors.generate_isc_table_file(
+    file_name, xs, miller.build_set(xs, anomalous_flag=True, d_min=1.0).indices())
+  f = structure_factors.f_calc_modulus_squared(xs, table_file_name=file_name)
+  params, k = [], 0  # per scatterer: site 3, u_star 6, anharmonic 10
+  for i, sc in enumerate(xs.scatterers()):
+    k += 9
+    if sc.is_anharmonic_adp():
+      params.extend((i, j, k + j) for j in range(10))
+      k += 10
+  for h in list(miller.build_set(xs, anomalous_flag=False, d_min=1.2).indices())[:4]:
+    f.linearise(h)
+    g = f.grad_observable.deep_copy()
+    for i, j, k in params:
+      sc = xs.scatterers()[i]
+      c0 = list(sc.anharmonic_adp.data())
+      y = []
+      for s in (1e-8, -1e-8):
+        c = list(c0)
+        c[j] += s
+        sc.anharmonic_adp = gram_charlier(flex.double(c))
+        f.evaluate(h)
+        y.append(f.observable)
+      sc.anharmonic_adp = gram_charlier(flex.double(c0))
+      fd = (y[0] - y[1]) / 2e-8
+      assert abs(fd - g[k]) <= 1e-6 * max(1., abs(fd)), (h, i, j, fd, g[k])
+
+
 def run():
   flex.set_random_seed(0)
   random.seed(0)
@@ -469,6 +513,7 @@ def run():
     exercise_an_8_byte_id_block_is_named_not_misread(
       binary_file_name, legacy_file_name)
     exercise_a_path_outside_the_ansi_code_page_opens(unicode_directory)
+    exercise_anharmonic_gradients_of_several_atoms(file_name)
   finally:
     for name in (file_name, binary_file_name, legacy_file_name):
       if os.path.isfile(name):
