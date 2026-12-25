@@ -51,6 +51,7 @@ tst_list = [
     # the unstable ones, which run() does not run at all
     "$D/refinement/tests/tst_scipy_minimisers.py",
     "$D/refinement/tests/tst_cgls.py",
+    "$D/refinement/tests/tst_kept_matrix.py",
     "$D/refinement/tests/tst_single_precision_products.py",
     "$D/refinement/tests/tst_unrefinable_model.py",
     # seeds its own random numbers

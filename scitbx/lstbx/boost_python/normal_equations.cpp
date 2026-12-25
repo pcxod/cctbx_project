@@ -49,6 +49,8 @@ namespace boost_python {
         .def("normal_matrix_packed_u", &wt::normal_matrix)
         .def("right_hand_side", &wt::right_hand_side)
         .def("cholesky_factor_packed_u", &wt::cholesky_factor)
+        .def("solve_with_factor", &wt::solve_with_factor, arg("right_hand_side"))
+        .def("normal_matrix_times", &wt::normal_matrix_times, arg("v"))
         .def("zero_diagonal_indices", &wt::zero_diagonal_indices)
         .def("solution", &wt::solution)
         ;

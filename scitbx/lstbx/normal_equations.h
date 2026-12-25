@@ -299,6 +299,30 @@ namespace scitbx { namespace lstbx { namespace normal_equations {
       return normal_matrix_.array();
     }
 
+    /// Solve A x = b for another right hand side with the factor solve() left
+    vector_t solve_with_factor(af::const_ref<scalar_t> const &b) const {
+      SCITBX_ASSERT(solved());
+      SCITBX_ASSERT(b.size() == n_parameters());
+      vector_t x(b.begin(), b.end());
+      scitbx::matrix::cholesky::solve_in_place::using_u_transpose_u(
+        normal_matrix_.const_ref(), x.ref());
+      return x;
+    }
+
+    /// A v = U^T (U v), from the factor solve() left
+    vector_t normal_matrix_times(af::const_ref<scalar_t> const &v) const {
+      SCITBX_ASSERT(solved());
+      int const n = n_parameters();
+      SCITBX_ASSERT(v.size() == n);
+      std::vector<scalar_t> u(n, scalar_t(0));
+      scalar_t const *p = normal_matrix_.begin();
+      for (int i=0; i<n; ++i) for (int j=i; j<n; ++j) u[i] += *p++ * v[j];
+      vector_t result(n, scalar_t(0));
+      p = normal_matrix_.begin();
+      for (int i=0; i<n; ++i) for (int j=i; j<n; ++j) result[j] += *p++ * u[i];
+      return result;
+    }
+
     /// Only available after the equations have been solved
     vector_t solution() const {
       SCITBX_ASSERT(solved());
