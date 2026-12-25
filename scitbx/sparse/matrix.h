@@ -415,9 +415,13 @@ public:
 
     af::packed_u_accessor sym_n_x_n(n_cols());
     symmetric_matrix_t result(sym_n_x_n);
-    value_type *c = result.begin();
     int n = result.accessor().n;
-    for (int i=0; i<n; ++i) for (int j=i; j<n; ++j) {
+    // rows are independent and each element keeps its summation order, so
+    // the threaded result is bit-identical to the serial one
+    #pragma omp parallel for schedule(dynamic, 16)
+    for (int i=0; i<n; ++i) {
+    value_type *c = result.begin() + (std::size_t(i)*(2*n - i + 1))/2;
+    for (int j=i; j<n; ++j) {
       value_type &c_ij = *c++;
       for (const_row_iterator p = col(i).begin(); p != col(i).end(); ++p) {
         index_type k = p.index();
@@ -431,6 +435,7 @@ public:
         }
         c_ij += b_ki*s;
       }
+    }
     }
     return result;
   }
